@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.5.1
+
+- MCP tools registered in an agent scope are no longer shown as permanently fixed; the MCP panel's per-tool switch now writes the installation deny list, and the per-agent mask applies it. MCP names also survive the root-scope known filter instead of being dropped as unreachable.
+- Keep denied MCP rows visible so the panel can turn them back on, and let `tool.toggle`, `tool.save` and `tool.import` accept validated `mcp__<server>__<tool>` names that the root view does not list.
+- Update the surface probe to cover MCP names in the root-scope filter and add a dedicated MCP deny probe.
+
 ## 2.5.0
 
 - Add the optional `toolHub.skillVisibility` provider service and carry its rows in the snapshot; hosts without a provider are unchanged.

@@ -518,8 +518,8 @@ check('surface: a reserved name is reported, never applied', (() => {
 check('surface: describe names the same order',
   describeSurface(merged) === 'deny: 5 (install 1 · session 1 · lazy 1 · onDemand 2)')
 const knownFiltered = mergeSurface({ install: ['mcp__a__1', 'pwsh'], onDemand: ['mcp__o__4'], known: ['mcp__a__1'] })
-check('surface: names the host cannot restrict are reported, not applied',
-  equal(knownFiltered.deny, ['mcp__a__1']) && equal(knownFiltered.unreachable, ['mcp__o__4', 'pwsh']))
+check('surface: MCP names survive the root view; other unknown names are reported',
+  equal(knownFiltered.deny, ['mcp__a__1', 'mcp__o__4']) && equal(knownFiltered.unreachable, ['pwsh']))
 const plan = planSurface(['mcp__a__1'], mergeSurface({ install: ['mcp__a__1', 'mcp__s__2'] }))
 check('surface: the plan separates add from unchanged',
   equal(plan.add, ['mcp__s__2']) && equal(plan.unchanged, ['mcp__a__1']) && plan.changed === true)

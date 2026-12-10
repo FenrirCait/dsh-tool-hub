@@ -167,8 +167,11 @@ export function mergeSurface(input: SurfaceInput): MergedSurface {
   let unreachable: string[] = []
   if (knownList !== null) {
     const allowed = new Set(knownList)
-    unreachable = deny.filter(name => !allowed.has(name)).sort(compare)
-    deny = deny.filter(name => allowed.has(name))
+    // MCP tools are registered in an agent scope, so the root view's known list may not
+    // contain them. They still reach the per-agent mask, which filters against its own scope.
+    const liveMcp = (name: string): boolean => serverOf(name) !== null
+    unreachable = deny.filter(name => !allowed.has(name) && !liveMcp(name)).sort(compare)
+    deny = deny.filter(name => allowed.has(name) || liveMcp(name))
   }
   const counts: Record<SurfaceSource, number> = {
     install: attributed.install.length,
@@ -958,7 +961,7 @@ const toolSave: OpHandler = async (payload, env) => {
   const known = port?.known() ?? null
   if (known !== null) {
     const allowed = new Set(known)
-    const unknown = request.filter(name => !allowed.has(name))
+    const unknown = request.filter(name => !allowed.has(name) && serverOf(name) === null)
     if (unknown.length > 0) throw fail('unknown-tool', 'not a tool of this host: ' + unknown.slice(0, 3).join(', '))
   }
   env.state.toolDeny = request
@@ -973,7 +976,7 @@ const toolToggle: OpHandler = async (payload, env) => {
   if (RESERVED_TOOLS.has(name)) throw fail('reserved-tool', 'this name is reserved and cannot be masked: ' + name)
   const port = resolveSurfacePort(env.services)
   const known = port?.known() ?? null
-  if (known !== null && !known.includes(name)) throw fail('unknown-tool', 'not a tool of this host: ' + name)
+  if (known !== null && !known.includes(name) && serverOf(name) === null) throw fail('unknown-tool', 'not a tool of this host: ' + name)
   const next = new Set(env.state.toolDeny)
   if (body.enabled === true) next.delete(name)
   else next.add(name)
@@ -992,7 +995,7 @@ const toolImport: OpHandler = async (payload, env) => {
   const foreign = mcpNames(await readForeignDeny.call(port))
   const known = port.known()
   // The other panel keeps names it saw once; a server that is gone leaves stale entries behind.
-  const usable = known === null ? foreign : foreign.filter(name => known.includes(name))
+  const usable = known === null ? foreign : foreign.filter(name => known.includes(name) || serverOf(name) !== null)
   const before = new Set(env.state.toolDeny)
   const merged = mcpNames([...env.state.toolDeny, ...usable])
   env.state.toolDeny = merged

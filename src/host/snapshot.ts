@@ -196,8 +196,9 @@ function toolRows(
   const definedNames = Array.isArray(definitions)
     ? definitions.map(item => (item !== null && typeof item === 'object' ? (item as Record<string, unknown>).name : undefined)).filter((name): name is string => typeof name === 'string')
     : []
-  const names = [...new Set([...stringList(record.knownNames), ...stringList(record.restrictableNames), ...definedNames])]
+  const names = [...new Set([...stringList(record.knownNames), ...stringList(record.restrictableNames), ...definedNames, ...env.state.toolDeny])]
   const restrictable = new Set(stringList(record.restrictableNames))
+  const mcpNames = new Set([...definedNames, ...env.state.toolDeny].filter(name => name.startsWith('mcp__')))
   const deny = new Set(env.state.toolDeny)
   const lazy = readLazy(env.state)
   const lazyServers = new Set(lazy.servers)
@@ -214,7 +215,7 @@ function toolRows(
       lazy: lazyServer,
       lazyHidden,
       effective: !deny.has(name) && !lazyHidden,
-      fixed: !restrictable.has(name),
+      fixed: !restrictable.has(name) && !mcpNames.has(name),
       denyReasons: reasons.get(name) ?? [],
     }
   })
