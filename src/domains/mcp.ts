@@ -33,9 +33,15 @@ const SECRET_FIELDS = ['env', 'headers'] as const
 const MCP_ID_PATTERN = /^[A-Za-z0-9._:@/-]{1,120}$/
 /** A `${NAME}` template becomes an expression the loader evaluates, not a literal string. */
 const SECRET_TEMPLATE = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/
-/** `rawSave` waits this long before asking the host whether it loaded the row. */
-const RAW_VERIFY_DELAY_MS = 900
-const VERIFY_RETRY_MS = 300
+/**
+ * DSH 0.3 watches profile configuration through Chokidar with a 2-second write-stability window
+ * before recomposition starts. A direct file write is therefore not visible to the Plugin Manager
+ * until roughly 2.3s later. Poll on a wall-clock budget instead of a few quick attempts; hosts
+ * that recompose synchronously still answer on the first short poll.
+ */
+const VERIFY_FIRST_POLL_MS = 100
+const VERIFY_RETRY_MS = 150
+const VERIFY_TIMEOUT_MS = 8000
 const LOCK_TIMEOUT_MS = 5000
 
 export interface PatchDoc {
@@ -799,8 +805,9 @@ async function loaderRows(env: HostEnv): Promise<LoaderRow[]> {
  * Ask the host whether it actually loaded the row we wrote.
  *
  * With no pluginManager there is no oracle, so the check degrades to re-parsing the file: the row
- * must still be there, under the id we wrote, carrying the server name we wrote. Three host
- * attempts, because an HMR reload is not synchronous.
+ * must still be there, under the id we wrote, carrying the server name we wrote. With a host,
+ * polls until the budget expires because current HMR waits for the file to stabilize before the
+ * Plugin Manager can list the row.
  */
 async function verifyWritten(
   env: HostEnv,
@@ -825,9 +832,12 @@ async function verifyWritten(
     catch {
       patchCount = null
     }
-    let lastProblem = 'the host did not list the row after three attempts'
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      await new Promise(done => setTimeout(done, attempt === 0 ? RAW_VERIFY_DELAY_MS : VERIFY_RETRY_MS))
+    let lastProblem: string | null = null
+    const started = Date.now()
+    let attempt = 0
+    while (Date.now() - started < VERIFY_TIMEOUT_MS) {
+      await new Promise(done => setTimeout(done, attempt === 0 ? VERIFY_FIRST_POLL_MS : VERIFY_RETRY_MS))
+      attempt += 1
       try {
         const rows = await (manager?.listPlugins as () => Promise<unknown>).call(manager)
         if (!Array.isArray(rows)) continue
@@ -850,7 +860,7 @@ async function verifyWritten(
         // A host read that throws is not an answer; try once more.
       }
     }
-    return { mode: 'host', ok: false, detail: lastProblem }
+    return { mode: 'host', ok: false, detail: lastProblem ?? 'the host did not list the row within ' + String(VERIFY_TIMEOUT_MS) + 'ms' }
   }
   const rows = parseMcpRows(await readPatchText(patch))
   const row = findMcpRow(rows, id, occurrence)

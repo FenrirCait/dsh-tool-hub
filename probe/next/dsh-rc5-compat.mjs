@@ -8,7 +8,7 @@
  * DSH_HOME-scoped session projections, and workspaceRegistry.list() using `this`.
  */
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -20,6 +20,7 @@ const { emptyState } = await load('core', 'state.js')
 const { skillRoots } = await load('domains', 'skills.js')
 const { sessionsDomain } = await load('domains', 'sessions.js')
 const { readToolDefinitions } = await load('domains', 'tool-surface.js')
+const { createMcpDomain } = await load('domains', 'mcp.js')
 const { buildSnapshot } = await load('host', 'snapshot.js')
 const { attachToolMask, surfacePort, knownToolNames } = await load('host', 'tool-mask.js')
 const { mountApi } = await load('host', 'routes.js')
@@ -295,6 +296,53 @@ try {
     const snapshot = await buildSnapshot({ env, registry: { list: () => [] } })
     assert.deepEqual(snapshot.sessionList.map(row => [row.id, row.title]), [['session-live', 'Fixture live title']])
     return snapshot.sessionList[0].title
+  })
+
+  // ── 7. MCP direct patch writes tolerate current HMR write stabilization ────
+
+  await check('mcp: create verifies after the 2s rc.5 HMR stability window', async () => {
+    const profile = join(root, 'mcp-profile')
+    await mkdir(profile, { recursive: true })
+    const patch = join(profile, 'cordis.patch.yml')
+    await writeFile(patch, '[]\n', 'utf8')
+    const rowId = 'tool-hub-mcp-hubtest'
+    let firstPoll = null
+    const saves = []
+    const manager = {
+      async listPlugins() {
+        if (firstPoll === null) firstPoll = Date.now()
+        // Mirrors the observed rc.5 default: Chokidar waits 2s for write stability, then
+        // recomposition lists the disabled row. The old 1.5s verification budget rolled it back.
+        return Date.now() - firstPoll >= 2300
+          ? [{ entryId: 'include:' + rowId, patchId: rowId, moduleName: '@deepseek-ai/dsh-mcp-client', name: 'hubtest', enabled: false, fiberPhase: null }]
+          : []
+      },
+    }
+    const env = {
+      state: emptyState(),
+      services: {
+        get(name) {
+          if (name === 'profileContext') return { dir: profile }
+          if (name === 'pluginManager') return manager
+          return undefined
+        },
+      },
+      save: async reason => { saves.push(reason); return null },
+      log: () => {},
+      now: () => Date.now(),
+    }
+    const domain = createMcpDomain()
+    const started = Date.now()
+    const created = await domain.handlers['mcp.create']({ config: { serverName: 'hubtest', transport: 'stdio', command: 'node', args: ['server.mjs'], failOnStartupError: true } }, env)
+    const elapsed = Date.now() - started
+    assert.equal(created.ok, true)
+    assert.equal(created.verify.mode, 'host')
+    assert.equal(created.verify.ok, true)
+    assert.ok(elapsed >= 2300, 'handler returned before the simulated host listed the row: ' + elapsed + 'ms')
+    assert.deepEqual(saves, ['mcp-write'])
+    assert.ok((await readFile(patch, 'utf8')).includes('tool-hub-mcp-hubtest'))
+    assert.equal(created.config.failOnStartupError, true)
+    return elapsed + 'ms with delayed host'
   })
 } finally {
   for (const key of Object.keys(savedEnv)) {
