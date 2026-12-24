@@ -28,7 +28,8 @@ import {
   type CompatPack,
 } from './compat-catalog.js'
 import { attachToolMask, knownToolNames, maskControl, surfacePort, type ToolMask } from './tool-mask.js'
-import { applySurface, clearSessionLazy, pruneLazy, readLazy, readOpen } from '../domains/tool-surface.js'
+import { applySurface, clearHostManagedLazy, clearSessionLazy, pruneLazy, readLazy, readOpen } from '../domains/tool-surface.js'
+import { hostOnDemandServers } from '../domains/mcp.js'
 import { normalizeGroups } from '../domains/groups.js'
 import { createGroupTool } from './group-tool.js'
 
@@ -200,6 +201,26 @@ export class Runtime {
   }
 
   /**
+   * Native Connectors can change a row to toolLoading:"on-demand" without going through any
+   * tool-hub op. Re-read that declaration, remove old lazy state for those servers, persist the
+   * cleanup, and give the mask the new exclusion set. Persistence failure must not prevent the
+   * in-memory cleanup from taking effect; the next successful save will carry it.
+   */
+  private async reconcileHostManagedLazy(mask: ToolMask): Promise<void> {
+    const services = { get: (service: string): unknown => this.ctx.get(service) }
+    const managed = await hostOnDemandServers({ services })
+    mask.setHostManagedServers([...managed])
+    if (!clearHostManagedLazy(this.state, managed)) return
+    try {
+      await saveState(this.state, 'lazy-host-managed')
+    }
+    catch (error) {
+      logTo(this.ctx)('warn', '[tool-hub] failed to persist host-managed lazy cleanup: ' + String((error as Error)?.message ?? error))
+    }
+    mask.setLazySource(readLazy(this.state), knownToolNames(this.ctx as unknown as { get(name: string): unknown }))
+  }
+
+  /**
    * Mount the per-agent tool mask and publish it as toolHub.surface. This is what makes the deny
    * list real after a restart: agents that already exist get a scope plugin, later ones are
    * caught by agent/created, and every tools/change re-syncs the mounted plugins.
@@ -220,6 +241,7 @@ export class Runtime {
       known: () => knownToolNames(this.ctx as unknown as { get(name: string): unknown }),
       cached: sessionId => (sessionId === undefined || sessionId === '' ? [] : readOpen(this.state)[sessionId] ?? []),
     })
+    await this.reconcileHostManagedLazy(mask)
     mask.setLazySource(readLazy(this.state), knownToolNames(this.ctx as unknown as { get(name: string): unknown }))
     this.startLazyMaintenance(mask)
     const provide = (this.ctx as unknown as { provide?: (name: string, value: unknown) => void }).provide
@@ -230,6 +252,7 @@ export class Runtime {
     provide.call(this.ctx, 'toolHub.surface', surfacePort(mask))
     provide.call(this.ctx, 'toolHub.mask', maskControl(mask))
     const recompute = async (): Promise<void> => {
+      await this.reconcileHostManagedLazy(mask)
       const result = await applySurface({ state: this.state, services: { get: service => this.ctx.get(service) } })
       if (!result.ok) logTo(this.ctx)('warn', '[tool-hub] tool mask refused: ' + (result.message ?? result.status))
     }

@@ -19,7 +19,7 @@ v1 与旧路径共用同一实现；新增字段只增不改，破坏性变更�
 ## 门禁
 
 1. 同源检查（Host/Origin）先于一切；
-2. connection.requestRejection 每请求现取，不缓存；
+2. WebServer 准入：当前 DSH 在 `webServer.register` 上以 `auth: 'required'` 于派发前完成认证；旧宿主的 `connection.requestRejection` 仅在仍提供时作为兼容回退；
 3. 拒绝统一 401/403 + 上面的 error 信封，不泄漏内部细节。
 
 ## op

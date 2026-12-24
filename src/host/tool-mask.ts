@@ -14,6 +14,7 @@
  * session id, inherited along the parent chain an agent announces.
  */
 import { maskable } from '../core/tool-names.js'
+import { knownToolNamesFrom } from '../core/tool-inventory.js'
 import { onDemandDeny, onDemandToolNames, type GroupRecord } from '../domains/groups.js'
 import { lazyDeny, type LazyState } from '../domains/tool-surface.js'
 import { DISCOVERY_NAMES, restoredOpenGroups, type SessionLogLike } from '../domains/group-exposure.js'
@@ -23,6 +24,7 @@ import { agentScopeOf, resolveScopedDeny, type AgentScope, type ScopeResolution 
 export const MCP_TOOL_PREFIX = 'mcp__'
 
 interface ToolsMember {
+  getAll?: (scope?: unknown) => unknown
   view?: (agent: unknown) => { knownNames?: unknown; restrictableNames?: unknown } | null | undefined
   restrict?: (request: { deny: string[] }) => (() => void) | void
 }
@@ -88,14 +90,21 @@ function namesFrom(view: unknown, key: 'knownNames' | 'restrictableNames'): stri
 /** Names the host currently exposes, or null when the tools service cannot answer. */
 export function knownToolNames(ctx: { get(name: string): unknown }): string[] | null {
   try {
-    const tools = ctx.get('tools') as ToolsMember | undefined
-    if (tools === null || typeof tools !== 'object' || typeof tools.view !== 'function') return null
-    const view = tools.view(undefined)
-    return namesFrom(view, 'knownNames') ?? namesFrom(view, 'restrictableNames')
+    return knownToolNamesFrom(ctx.get('tools'))
   }
   catch {
     return null
   }
+}
+
+/**
+ * Current DSH exposes getAll() and accepts any deny name; an older host exposes view() and
+ * validates names against restrictableNames first. A minimal new-shaped stub with restrict but
+ * neither reader is still current-shaped: restricting does not depend on a view.
+ */
+function currentTools(tools: ToolsMember | undefined): boolean {
+  if (tools === undefined) return false
+  return typeof tools.getAll === 'function' || (typeof tools.restrict === 'function' && typeof tools.view !== 'function')
 }
 
 function warn(ctx: MaskCtx, message: string): void {
@@ -184,6 +193,8 @@ export class ToolMask {
   /** Lazy servers and their loads; resolved per agent because a session load is private. */
   private lazy: LazyState | null = null
   private lazyKnown: string[] | null = null
+  /** Servers whose tools DSH loads itself; stale lazy entries for these are never enforced. */
+  private hostManaged: ReadonlySet<string> = new Set()
   /** Replay results keyed by (sessionId, seq): the O(seq) walk runs once per watermark. */
   private readonly openCache = new Map<string, ReadonlySet<string>>()
   /** Opens this process applied before the session log carried their result. */
@@ -239,9 +250,19 @@ export class ToolMask {
     this.refresh()
   }
 
+  /**
+   * Tell the mask which MCP servers have moved to the host's native on-demand loader. This is a
+   * defensive filter as well as an optimization: even before persisted lazy state is reconciled,
+   * late-registered raw tools of these servers must never be hidden by an old tool-hub entry.
+   */
+  setHostManagedServers(servers: readonly string[]): void {
+    this.hostManaged = new Set(servers.filter(name => typeof name === 'string' && name !== ''))
+    this.refresh()
+  }
+
   private lazyDenyFor(agent: AgentLike | undefined): string[] {
     if (this.lazy === null || this.lazyKnown === null) return []
-    return lazyDeny(this.lazy, this.lazyKnown, this.sessionIdOf(agent))
+    return lazyDeny(this.lazy, this.lazyKnown, this.sessionIdOf(agent), this.hostManaged)
   }
 
   private refresh(): void {
@@ -264,7 +285,7 @@ export class ToolMask {
   private hasWork(): boolean {
     if (this.deny().length > 0 || this.sessionDeny.size > 0 || this.sessionAllow.size > 0) return true
     if (this.workspaceDeny.size > 0 || this.subagentAllow.length > 0 || this.subagentDeny.length > 0) return true
-    if ((this.lazy?.servers.length ?? 0) > 0) return true
+    if (this.lazy?.servers.some(server => !this.hostManaged.has(server)) === true) return true
     return this.onDemandGroups().length > 0
   }
 
@@ -586,30 +607,38 @@ export class ToolMask {
         const teardown: Array<() => void> = []
         const syncOnce = (): void => {
           const deny = mask.denyFor(agent)
-          let known: Set<string>
-          try {
-            const tools = (scope.tools ?? scope.get?.('tools')) as ToolsMember | undefined
-            const view = tools?.view?.(undefined)
-            // The host documents restrictableNames; older shapes only expose knownNames. Both are
-            // pre-restriction, unlike definitions(), so either is safe to filter against.
-            const restrictable = namesFrom(view, 'restrictableNames') ?? namesFrom(view, 'knownNames')
-            if (restrictable === null) {
-              const shape = view === null || view === undefined ? 'no view' : Object.keys(view as Record<string, unknown>).join('/')
-              throw new Error('tools.view() returned no names (' + shape + ', tools=' + (tools === undefined ? 'missing' : 'present') + ')')
+          const tools = (scope.tools ?? scope.get?.('tools')) as ToolsMember | undefined
+          let usable: string[]
+          if (currentTools(tools)) {
+            // Current restrict({deny}) accepts every non-reserved inherited name, even one whose
+            // tool registers later. Installing the full list now closes the race for late MCP
+            // tools instead of remembering a name the first pass could not see.
+            usable = maskable(deny)
+          }
+          else {
+            let known: Set<string>
+            try {
+              const view = tools?.view?.(undefined)
+              // Older hosts documented restrictableNames; some exposed only knownNames. Both are
+              // pre-restriction, unlike definitions(), so either is safe to filter against.
+              const restrictable = namesFrom(view, 'restrictableNames') ?? namesFrom(view, 'knownNames')
+              if (restrictable === null) {
+                const shape = view === null || view === undefined ? 'no view' : Object.keys(view as Record<string, unknown>).join('/')
+                throw new Error('tools.view() returned no names (' + shape + ', tools=' + (tools === undefined ? 'missing' : 'present') + ')')
+              }
+              known = new Set(restrictable)
             }
-            known = new Set(restrictable)
+            catch (error) {
+              // definitions() is post-restriction; feeding it to the mask would drop every denied
+              // name and lift the mask on the next pass, so skipping is the only honest fallback.
+              warn(mask.ctx, 'cannot read restrictable tools: ' + textOf(error))
+              mask.note('view: ' + textOf(error) + '; mask skipped')
+              return
+            }
+            usable = deny.filter(name => known.has(name))
           }
-          catch (error) {
-            // definitions() is post-restriction; feeding it to the mask would drop every denied
-            // name and lift the mask on the next pass, so skipping is the only honest fallback.
-            warn(mask.ctx, 'cannot read restrictable tools: ' + textOf(error))
-            mask.note('view: ' + textOf(error) + '; mask skipped')
-            return
-          }
-          const usable = deny.filter(name => known.has(name))
           const signature = [...usable].sort().join('\u0000')
           if (signature === applied) return
-          const tools = scope.tools ?? scope.get?.('tools') as ToolsMember | undefined
           if (usable.length === 0) {
             if (undo !== undefined) {
               try {
@@ -624,9 +653,14 @@ export class ToolMask {
             return
           }
           // Install before lifting: restrictions intersect, so the momentary overlap over-denies.
+          if (typeof tools?.restrict !== 'function') {
+            warn(mask.ctx, 'cannot apply the tool mask: tools.restrict is not available')
+            mask.note('apply: tools.restrict is not available')
+            return
+          }
           let next: (() => void) | void
           try {
-            next = tools?.restrict?.({ deny: usable })
+            next = tools.restrict({ deny: usable })
           }
           catch (error) {
             warn(mask.ctx, 'cannot apply the tool mask: ' + textOf(error))
@@ -666,9 +700,9 @@ export class ToolMask {
             const assembly = await (next as () => Promise<unknown>)()
             let known: string[] = []
             try {
-              const tools = (scope.tools ?? scope.get?.('tools')) as ToolsMember | undefined
-              const view = tools?.view?.(undefined)
-              known = namesFrom(view, 'knownNames') ?? namesFrom(view, 'restrictableNames') ?? []
+              // Ask the unscoped root, not this restricted agent scope: current getAll() returns
+              // what is still visible, while the section filter needs the pre-restriction names.
+              known = knownToolNames(mask.ctx) ?? []
             }
             catch {
               known = []
@@ -907,6 +941,7 @@ export function surfacePort(mask: ToolMask): {
 /** Read-only control surface for ops that own a session overlay. */
 export interface MaskControl {
   setLazy(lazy: LazyState, known: readonly string[] | null): void
+  setHostManagedServers(servers: readonly string[]): void
   setSessionDeny(sessionId: string, names: string[]): void
   setSessionAllow(sessionId: string, names: string[]): void
   setWorkspaceDeny(key: string, names: string[]): void
@@ -925,6 +960,7 @@ export interface MaskControl {
 export function maskControl(mask: ToolMask): MaskControl {
   return {
     setLazy: (lazy, known) => mask.setLazySource(lazy, known),
+    setHostManagedServers: servers => mask.setHostManagedServers(servers),
     setSessionDeny: (sessionId, names) => mask.setSessionDeny(sessionId, names),
     setSessionAllow: (sessionId, names) => mask.setSessionAllow(sessionId, names),
     setWorkspaceDeny: (key, names) => mask.setWorkspaceDeny(key, names),

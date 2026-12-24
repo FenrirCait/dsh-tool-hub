@@ -5,14 +5,25 @@ import type { HostEnv } from '../shared/contract.js'
 import type { Registry } from '../core/registry.js'
 import { stateFile } from '../core/io.js'
 import { applySettingsDefaults, normalizeSettings, settingsFields } from '../core/settings.js'
+import { readToolInventory } from '../core/tool-inventory.js'
 import { normalizeGroups } from '../domains/groups.js'
 import { normalizePresets } from '../domains/presets.js'
 import { listBundles, listPluginRows, withInstalledBundles } from '../domains/plugins.js'
 import { listSkills, skillRoots } from '../domains/skills.js'
-import { MCP_MODULE, mcpRowsByEntryId, mergeMcpRows, parseMcpRows, patchPathFor, type McpServerRow } from '../domains/mcp.js'
+import {
+  attachNativeMcpStatuses,
+  MCP_MODULE,
+  mcpRowsByEntryId,
+  mergeMcpRows,
+  nativeMcpAvailability,
+  parseMcpRows,
+  patchPathFor,
+  readNativeMcpStatuses,
+  type McpServerRow,
+} from '../domains/mcp.js'
 import { scanPatchBlocks } from '../core/patch-blocks.js'
 import { readMode } from '../domains/scenes.js'
-import { readLazy, serverOf, toolDenyReasons, type PresetDenySource, type ToolDenyReason } from '../domains/tool-surface.js'
+import { clearHostManagedLazy, readLazy, serverOf, toolDenyReasons, type PresetDenySource, type ToolDenyReason } from '../domains/tool-surface.js'
 import type { GroupRecord } from '../domains/groups.js'
 import type { ExtensionStatus } from './extensions.js'
 import type { SkillVisibilityRegistry } from './skill-visibility.js'
@@ -64,10 +75,15 @@ interface SessionOptionRow {
 
 let sessionCache: { at: number; rows: SessionOptionRow[] } = { at: 0, rows: [] }
 
-/** Session titles from the projection cache: the one place a readable title is cheap to read. */
+/**
+ * Session titles from this profile's projection cache: the one place a readable title is cheap
+ * to read. The directory follows DSH_HOME (never the real user home when a profile overrides it);
+ * a sandbox must not list the host profile's sessions.
+ */
 async function cachedSessionOptions(): Promise<SessionOptionRow[]> {
   if (Date.now() - sessionCache.at < 10_000) return sessionCache.rows
-  const dir = join(homedir(), '.dsh', 'storages', 'session_projcache', 'sessions')
+  const configuredHome = process.env.DSH_HOME?.trim() ?? ''
+  const dir = join(configuredHome === '' ? join(homedir(), '.dsh') : configuredHome, 'storages', 'session_projcache', 'sessions')
   const rows: SessionOptionRow[] = []
   try {
     const names = (await readdir(dir)).filter(name => name.endsWith('.json'))
@@ -108,9 +124,29 @@ async function cachedSessionOptions(): Promise<SessionOptionRow[]> {
 async function sessionOptions(env: HostEnv): Promise<SessionOptionRow[]> {
   const out = new Map<string, SessionOptionRow>()
   const add = (id: unknown, title?: unknown, updatedAt?: unknown): void => {
-    if (typeof id !== 'string' || id.trim() === '' || out.has(id)) return
+    if (typeof id !== 'string' || id.trim() === '') return
+    const key = id.trim()
     const label = typeof title === 'string' && title.trim() !== '' ? title.trim() : id
-    out.set(id, { id, title: label, ...(typeof updatedAt === 'number' ? { updatedAt } : {}) })
+    const existing = out.get(key)
+    if (existing === undefined) {
+      out.set(key, { id: key, title: label, ...(typeof updatedAt === 'number' ? { updatedAt } : {}) })
+      return
+    }
+    // A live row may only carry an id before the title projection is read. Let the richer label win.
+    if (label !== id && (existing.title === existing.id || existing.title === existing.id.trim())) existing.title = label
+    if (typeof updatedAt === 'number' && (existing.updatedAt === undefined || updatedAt > existing.updatedAt)) existing.updatedAt = updatedAt
+  }
+  const addRow = (item: unknown): void => {
+    const row = asRecord(item)
+    const header = asRecord(row.header)
+    const origin = typeof row.origin === 'string' ? row.origin : typeof header.origin === 'string' ? header.origin : ''
+    const depth = typeof row.delegationDepth === 'number' ? row.delegationDepth : typeof header.delegationDepth === 'number' ? header.delegationDepth : 0
+    if (origin === 'subagent' || depth > 0) return
+    add(
+      row.id ?? row.sessionId ?? header.id,
+      row.title ?? row.name ?? header.title,
+      row.updatedAt ?? row.lastActiveAt ?? header.updatedAt,
+    )
   }
   try {
     const service = env.services.get('sessions') as { list?: unknown } | undefined
@@ -119,23 +155,20 @@ async function sessionOptions(env: HostEnv): Promise<SessionOptionRow[]> {
     if (list !== null && typeof list === 'object' && typeof (list as { getSnapshot?: unknown }).getSnapshot === 'function') {
       raw = (list as { getSnapshot: () => unknown }).getSnapshot()
     }
-    else if (typeof list === 'function') raw = await (list as () => unknown)()
+    else if (typeof list === 'function') {
+      // Tool services are context-bound: detaching the method drops its receiver on current DSH.
+      raw = await (list as (this: unknown) => unknown).call(service)
+    }
     const record = asRecord(raw)
     const ids = Array.isArray(record.ids) ? record.ids : []
     const byId = asRecord(record.byId)
     for (const id of ids) {
       const row = asRecord(byId[String(id)])
-      const origin = typeof row.origin === 'string' ? row.origin : ''
-      const depth = typeof row.delegationDepth === 'number' ? row.delegationDepth : 0
-      if (origin === 'subagent' || depth > 0) continue
-      add(row.id ?? row.sessionId ?? id, row.title ?? row.name, row.updatedAt ?? row.lastActiveAt)
+      addRow({ ...row, ...(row.id === undefined && row.sessionId === undefined ? { id } : {}) })
     }
     const rows = Array.isArray(raw) ? raw : record.sessions
     if (Array.isArray(rows)) {
-      for (const item of rows) {
-        const row = asRecord(item)
-        add(row.id ?? row.sessionId, row.title ?? row.name, row.updatedAt ?? row.lastActiveAt)
-      }
+      for (const item of rows) addRow(item)
     }
   }
   catch {
@@ -173,32 +206,14 @@ function toolRows(
   env: HostEnv,
   groups: readonly GroupRecord[],
   presets: readonly PresetDenySource[],
-): Array<{ name: string; enabled: boolean; server: string | null; lazy: boolean; lazyHidden: boolean; effective: boolean; fixed: boolean; denyReasons: ToolDenyReason[] }> {
-  const tools = env.services.get('tools') as Record<string, unknown> | null | undefined
-  const view = typeof tools?.view === 'function' ? (tools.view as (arg: unknown) => unknown)(undefined) : null
-  const record = asRecord(view)
-  // The root view only carries root-scope registrations; MCP tools live in agent scope, so the
-  // definitions list is the only complete inventory the panel can render.
-  let definitions: unknown = null
-  if (typeof tools?.definitions === 'function') {
-    try {
-      definitions = (tools.definitions as (scope?: unknown, set?: unknown) => unknown)(undefined, undefined)
-    }
-    catch {
-      try {
-        definitions = (tools.definitions as (scope?: unknown) => unknown)(undefined)
-      }
-      catch {
-        definitions = null
-      }
-    }
-  }
-  const definedNames = Array.isArray(definitions)
-    ? definitions.map(item => (item !== null && typeof item === 'object' ? (item as Record<string, unknown>).name : undefined)).filter((name): name is string => typeof name === 'string')
-    : []
-  const names = [...new Set([...stringList(record.knownNames), ...stringList(record.restrictableNames), ...definedNames, ...env.state.toolDeny])]
-  const restrictable = new Set(stringList(record.restrictableNames))
-  const mcpNames = new Set([...definedNames, ...env.state.toolDeny].filter(name => name.startsWith('mcp__')))
+  hostOnDemand: ReadonlySet<string> = new Set(),
+): Array<{ name: string; enabled: boolean; server: string | null; lazy: boolean; lazyHidden: boolean; effective: boolean; fixed: boolean; hostManaged: boolean; denyReasons: ToolDenyReason[] }> {
+  // Current DSH lists a native root through getAll(); older hosts expose view()/definitions().
+  // The helper prefers the current API and keeps the saved deny names visible either way.
+  const inventory = readToolInventory(env.services.get('tools'))
+  const names = [...new Set([...inventory.allNames, ...env.state.toolDeny])]
+  const restrictable = new Set(inventory.restrictable)
+  const mcpNames = new Set(names.filter(name => name.startsWith('mcp__')))
   const deny = new Set(env.state.toolDeny)
   const lazy = readLazy(env.state)
   const lazyServers = new Set(lazy.servers)
@@ -208,6 +223,8 @@ function toolRows(
     const server = serverOf(name)
     const lazyServer = server !== null && lazyServers.has(server)
     const lazyHidden = lazyServer && !loaded.has(name)
+    // DSH's native on-demand loader is the only callable door into the host's raw tools.
+    const hostManaged = server !== null && hostOnDemand.has(server) && name === 'mcp__' + server + '__load_tools'
     return {
       name,
       enabled: !deny.has(name),
@@ -215,7 +232,8 @@ function toolRows(
       lazy: lazyServer,
       lazyHidden,
       effective: !deny.has(name) && !lazyHidden,
-      fixed: !restrictable.has(name) && !mcpNames.has(name),
+      fixed: hostManaged || (inventory.mode === 'modern' ? !restrictable.has(name) : !restrictable.has(name) && !mcpNames.has(name)),
+      hostManaged,
       denyReasons: reasons.get(name) ?? [],
     }
   })
@@ -227,7 +245,7 @@ export function patchOnlyMcpPlugins(rows: McpServerRow[]) {
     kind: 'plugin' as const,
     id: 'mcp:' + row.patchId + ':' + String(row.occurrence),
     name: row.name,
-    moduleName: MCP_MODULE,
+    moduleName: row.moduleName,
     description: '',
     descriptionSource: '' as const,
     enabled: false,
@@ -241,6 +259,9 @@ export function patchOnlyMcpPlugins(rows: McpServerRow[]) {
     mcpEditable: row.editable,
     mcpManagedBy: row.managedBy,
     mcpReadOnlyReason: row.readOnlyReason,
+    mcpNative: row.native,
+    mcpToolLoading: row.toolLoading,
+    ...(row.native ? { mcpNativeStatus: row.nativeStatus ?? null } : {}),
     config: row.config,
     secretKeys: row.secretKeys,
     transport: row.transport,
@@ -296,12 +317,24 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<Record<string, 
     enabled: row.enabled,
     manageable: row.manageable,
   }))
-  const mcpRows = patchText === null ? [] : mergeMcpRows(parseMcpRows(patchText), loaderRows)
+  const mcpRows = patchText === null
+    ? []
+    : attachNativeMcpStatuses(mergeMcpRows(parseMcpRows(patchText), loaderRows), env.services)
+  const nativeStatuses = readNativeMcpStatuses(env.services)
   const mcpById = mcpRowsByEntryId(mcpRows)
   const enriched = basePlugins.map(row => {
     if (row.mcp !== true) return row
     const merged = mcpById.get(row.id)
-    if (merged === undefined) return row
+    if (merged === undefined) {
+      if (row.mcpNative !== true) return row
+      return {
+        ...row,
+        mcpNative: true,
+        mcpEditable: false,
+        mcpReadOnlyReason: 'not a profile patch row',
+        mcpNativeStatus: nativeStatuses.get(row.name) ?? null,
+      }
+    }
     return {
       ...row,
       name: merged.name,
@@ -309,6 +342,9 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<Record<string, 
       mcpOccurrence: merged.occurrence,
       mcpEditable: merged.editable,
       mcpManagedBy: merged.managedBy,
+      mcpNative: merged.native,
+      mcpToolLoading: merged.toolLoading,
+      ...(merged.native ? { mcpNativeStatus: merged.nativeStatus ?? null } : {}),
       manageable: row.manageable && merged.managedBy === null,
       readOnlyReason: merged.managedBy === null ? row.readOnlyReason : (row.readOnlyReason ?? 'managed-block:' + merged.managedBy),
       mcpReadOnlyReason: merged.readOnlyReason,
@@ -326,10 +362,25 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<Record<string, 
 
   const installedBundles = withInstalledBundles([...enriched, ...patchOnlyMcpPlugins(mcpRows)], bundles.rows)
   const plugins = installedBundles.plugins
-  const tools = toolRows(env, groups, presets)
+  const hostOnDemand = new Set(mcpRows.filter(row => row.toolLoading === 'on-demand').map(row => row.name))
+  // Fallback for a profile edited outside tool-hub: even if no tools/change reached the runtime,
+  // a snapshot must not advertise stale lazy servers or leave the mask enforcing them.
+  if (clearHostManagedLazy(env.state, hostOnDemand)) {
+    try {
+      await env.save('lazy-host-managed')
+    }
+    catch (error) {
+      env.log('warn', '[tool-hub] failed to persist host-managed lazy cleanup: ' + String((error as Error)?.message ?? error))
+    }
+    const mask = env.services.get('toolHub.mask') as { setLazy?: (lazy: ReturnType<typeof readLazy>, known: readonly string[] | null) => void } | undefined
+    const port = env.services.get('toolHub.surface') as { known?: () => string[] | null } | undefined
+    mask?.setLazy?.(readLazy(env.state), port?.known?.() ?? null)
+  }
+  const tools = toolRows(env, groups, presets, hostOnDemand)
   const configuredMcp = new Set(mcpRows.map(row => row.name))
   const externalMcp = [...new Set(tools.map(row => row.server).filter((name): name is string => name !== null && !configuredMcp.has(name)))].sort()
   const lazyServers = readLazy(env.state).servers
+  const nativeMcp = nativeMcpAvailability(env.services)
 
   return {
     plugins,
@@ -348,6 +399,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<Record<string, 
     tools,
     externalMcp,
     lazyServers,
+    nativeMcp,
     sessions: env.state.sessions,
     sessionList: await sessionOptions(env),
     scene: {

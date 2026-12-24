@@ -6,7 +6,7 @@
  * banner instead of relying on a catch somewhere up the tree.
  */
 import type {
-  SkillVisibilitySnapshot, CollectionRow, ExtensionStatus, ExtensionViewRow, GroupRow, HistoryEntry, HostMeta, HubSnapshot, MaskInfo, PatchInfo, PluginRow, PresetRow, SceneState, SecretKeys, SkillRootInfo, SkillRow, ToolRow } from './types.js'
+  SkillVisibilitySnapshot, CollectionRow, ExtensionStatus, ExtensionViewRow, GroupRow, HistoryEntry, HostMeta, HubSnapshot, MaskInfo, NativeMcpStatus, PatchInfo, PluginRow, PresetRow, SceneState, SecretKeys, SkillRootInfo, SkillRow, ToolRow } from './types.js'
 import type { SettingsField } from '../shared/types.js'
 
 /** Op ids the panel sends. Kept in one table: a host rename is a one-line change here. */
@@ -242,6 +242,9 @@ function pluginOf(row: Record<string, unknown>): PluginRow | null {
     mcpEditable: row.mcpEditable === undefined ? undefined : asBoolean(row.mcpEditable),
     mcpManagedBy: asStringOrNull(row.mcpManagedBy),
     mcpReadOnlyReason: asStringOrNull(row.mcpReadOnlyReason),
+    mcpNative: asBoolean(row.mcpNative),
+    ...(row.mcpToolLoading === 'eager' || row.mcpToolLoading === 'on-demand' ? { mcpToolLoading: row.mcpToolLoading } : {}),
+    ...(row.mcpNativeStatus === undefined ? {} : { mcpNativeStatus: nativeMcpStatusOf(row.mcpNativeStatus) }),
     transport: asStringOrNull(row.transport),
     command: asStringOrNull(row.command),
     url: asStringOrNull(row.url),
@@ -404,7 +407,22 @@ function collectionOf(row: Record<string, unknown>): CollectionRow | null {
 function toolOf(row: Record<string, unknown>): ToolRow | null {
   const name = asString(row.name)
   if (name === '') return null
-  return { name, enabled: asBoolean(row.enabled), server: asStringOrNull(row.server), lazy: asBoolean(row.lazy), lazyHidden: asBoolean(row.lazyHidden), effective: asBoolean(row.effective), fixed: asBoolean(row.fixed), denyReasons: asStringList(row.denyReasons) as ToolRow['denyReasons'] }
+  return { name, enabled: asBoolean(row.enabled), server: asStringOrNull(row.server), lazy: asBoolean(row.lazy), lazyHidden: asBoolean(row.lazyHidden), effective: asBoolean(row.effective), fixed: asBoolean(row.fixed), hostManaged: asBoolean(row.hostManaged), denyReasons: asStringList(row.denyReasons) as ToolRow['denyReasons'] }
+}
+
+function nativeMcpStatusOf(value: unknown): NativeMcpStatus | null {
+  if (value === null || value === undefined || typeof value !== 'object' || Array.isArray(value)) return null
+  const row = value as Record<string, unknown>
+  const state = asString(row.state)
+  if (state === '') return null
+  const status: NativeMcpStatus = { state }
+  for (const key of ['toolCount', 'attempt', 'maxAttempts', 'connectedAt'] as const) {
+    const number = asNumberOrNull(row[key])
+    if (number !== null) status[key] = number
+  }
+  if (typeof row.lastError === 'string' && row.lastError !== '') status.lastError = row.lastError
+  if (typeof row.reason === 'string' && row.reason !== '') status.reason = row.reason
+  return status
 }
 
 function rootOf(row: Record<string, unknown>): SkillRootInfo | null {
@@ -537,6 +555,10 @@ export function normalizeSnapshot(raw: unknown): HubSnapshot {
     mcpError: asStringOrNull(record.mcpError),
     externalMcp: asStringList(record.externalMcp),
     lazyServers: asStringList(record.lazyServers),
+    nativeMcp: {
+      manager: asBoolean(asRecord(record.nativeMcp).manager),
+      connectors: asBoolean(asRecord(record.nativeMcp).connectors),
+    },
     limits: typeof limits.bulk === 'number' ? { bulk: limits.bulk } : null,
     fetchedAt: Date.now(),
   }

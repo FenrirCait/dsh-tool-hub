@@ -30,6 +30,7 @@ interface SnapshotTool {
   enabled?: unknown
   lazy?: unknown
   lazyHidden?: unknown
+  hostManaged?: unknown
 }
 
 function listOf(value: unknown): string[] {
@@ -73,8 +74,14 @@ async function handle(
     }
     const byServer = new Map<string, Array<{ name: string; enabled: boolean; lazy: boolean; lazyHidden: boolean }>>()
     for (const row of rows) {
+      // DSH's native on-demand loader already has its own prompt catalog and loader tool.
+      if (row.hostManaged === true) continue
       const name = typeof row.name === 'string' ? row.name : ''
-      const server = (typeof row.server === 'string' ? row.server : null) ?? serverOf(name) ?? 'unknown'
+      // The live snapshot lists every model tool. Only MCP names (explicit server column or the
+      // mcp__<server>__ prefix) belong in this catalog; grouping bash/terminal into "unknown"
+      // would advertise a fake server the lazy loader cannot operate.
+      const server = (typeof row.server === 'string' && row.server !== '' ? row.server : null) ?? serverOf(name)
+      if (server === null) continue
       const list = byServer.get(server) ?? []
       // The snapshot only knows global loads; lazy.state makes the per-session answer exact.
       const lazyServer = lazy === null ? row.lazy === true : lazyServers.has(server)
@@ -116,9 +123,13 @@ export function createCatalogTool(dispatcher: Pick<Dispatcher, 'execute'>): Cata
     name: 'hub_tools',
     description: 'List and load lazily loaded MCP tools. Call action="list" to see the catalog, then action="enable" with names or a server to make those tools callable on the next turn.',
     parameters: {
-      action: { type: 'string', required: true, enum: ['list', 'enable', 'disable'], description: 'list the catalog, or load/unload tools' },
-      server: { type: 'string', description: 'MCP server name; with enable/disable it applies to every tool of that server' },
-      names: { type: 'array', items: { type: 'string' }, description: 'exact tool names such as mcp__demo__alpha' },
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'enable', 'disable'], description: 'list the catalog, or load/unload tools' },
+        server: { type: 'string', description: 'MCP server name; with enable/disable it applies to every tool of that server' },
+        names: { type: 'array', items: { type: 'string' }, description: 'exact tool names such as mcp__demo__alpha' },
+      },
+      required: ['action'],
     },
     output: {
       schema: { type: 'object', properties: {} },

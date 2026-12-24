@@ -48,6 +48,10 @@ export interface PluginRow {
   mcpEditable?: boolean
   mcpManagedBy?: string | null
   mcpReadOnlyReason?: string | null
+  /** Native dsh-mcp-manager/server row: this panel shows it but Connectors owns its writes. */
+  mcpNative?: boolean
+  mcpToolLoading?: 'eager' | 'on-demand'
+  mcpNativeStatus?: NativeMcpStatus | null
   transport?: string | null
   command?: string | null
   url?: string | null
@@ -257,6 +261,8 @@ export interface ToolRow {
   effective?: boolean
   /** Agent-scope registrations cannot be restricted; the panel shows them as fixed. */
   fixed?: boolean
+  /** Host-owned native on-demand MCP loader; never maskable or lazy-movable by this panel. */
+  hostManaged?: boolean
   /** The layers the host says hide this row, in its reporting order; empty when nothing does. */
   denyReasons?: ToolDenyReason[]
 }
@@ -280,6 +286,8 @@ export interface HubSnapshot {
   /** MCP server names seen in tools but absent from this profile's MCP rows. */
   externalMcp: string[]
   lazyServers: string[]
+  /** Native MCP management surfaces detected on the host. */
+  nativeMcp?: { manager: boolean; connectors: boolean }
   limits: { bulk: number } | null
   /** Declared settings values, flat keys like "settings.appearance.theme". */
   settings: Record<string, unknown>
@@ -299,6 +307,17 @@ export interface HubSnapshot {
   meta: HostMeta
   /** When this copy was read, used by the topbar to show staleness. */
   fetchedAt: number
+}
+
+/** Display-safe native MCP runtime status reported by dsh-mcp-manager. */
+export interface NativeMcpStatus {
+  state: string
+  toolCount?: number
+  attempt?: number
+  maxAttempts?: number
+  connectedAt?: number
+  lastError?: string
+  reason?: string
 }
 
 /** Confirmation text a dialog shows before a destructive op is sent. */
@@ -331,4 +350,6 @@ export interface ViewProps {
   /** Same write path, but keeps the host payload so a view can render it. */
   runDetailed: RunDetailedOp
   reload: () => Promise<void>
+  /** Official Plugins page navigation for handing native MCP rows to Connectors. */
+  onOpenPlugins?: () => void
 }

@@ -227,11 +227,10 @@ const pluginManager = {
 
 const restrictCalls = []
 const tools = {
-  view: () => ({ knownNames: ['hub_tools', 'mcp__alpha__write', 'bash'] }),
+  getAll: () => [{ name: 'hub_tools' }, { name: 'mcp__alpha__write' }, { name: 'bash' }, { name: 'run_code' }],
   restrict: (...args) => {
     restrictCalls.push(args)
   },
-  definitions: () => [{ name: 'hub_tools' }],
   register: () => ({}),
 }
 
@@ -420,10 +419,10 @@ try {
     assertEqual(failing.length, 0, 'failing checks: ' + JSON.stringify(failing))
     const contract = checks.find(row => row.id === 'host-contract')
     assert(contract !== undefined, 'host-contract present')
-    assertEqual(contract.detail, '15/15 host member(s)', 'host-contract detail')
+  assertEqual(contract.detail, '11/11 host member(s)', 'host-contract detail')
     assertEqual(checks.find(row => row.id === 'mount-heartbeat').ok, true, 'mount heartbeat')
     assert(checks.find(row => row.id === 'patch-parse').detail.indexOf('2 MCP row(s)') !== -1, 'patch rows')
-    return '11/11, host-contract 15/15'
+  return '11/11 checks, host-contract 11/11'
   })
 
   // ── unknown op through apply's wrapper ──────────────────────────────────

@@ -295,7 +295,7 @@ export interface ToolsTreeProps {
   /** 'tool.save:<group key>' in flight, so the shared busy state reaches the parent switch. */
   busyKey: string | null
   /** The wrapper around the painted rows; keyboard travel walks this subtree only. */
-  hostRef: React.RefObject<HTMLDivElement>
+  hostRef: React.RefObject<HTMLDivElement | null>
   /** Escape on a row hands focus back to the search box. */
   onEscapeSearch: () => void
   onToggle: (name: string, hide: boolean) => void

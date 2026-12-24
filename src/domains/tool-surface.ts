@@ -26,12 +26,14 @@
  */
 import type { DomainRegistration, HostEnv, OpHandler } from '../shared/contract.js'
 import type { StateV2 } from '../core/state.js'
-import { maskable, reservedAmong, RESERVED_TOOLS, toolName, toolNames } from '../core/tool-names.js'
+import { isHostMcpLoader, isReservedToolName, maskable, reservedAmong, RESERVED_TOOLS, toolName, toolNames } from '../core/tool-names.js'
+import { readToolInventory } from '../core/tool-inventory.js'
 import { normalizeGroups, onDemandDeny, onDemandToolNames, type GroupRecord } from './groups.js'
+import { hostOnDemandServers } from './mcp.js'
 
 // Re-exported so every layer shares one predicate and one reserved set (core/tool-names.ts owns
 // the implementation; this module is where the domains and probes have always imported it).
-export { maskable, RESERVED_TOOLS, toolName, toolNames } from '../core/tool-names.js'
+export { isHostMcpLoader, isReservedToolName, maskable, RESERVED_TOOLS, toolName, toolNames } from '../core/tool-names.js'
 
 /** Public MCP tool names look like mcp__<serverName>__<toolName>. */
 export const MCP_TOOL_PREFIX = 'mcp__'
@@ -354,13 +356,19 @@ export function lazyLoadedFor(lazy: LazyState, sessionId?: string): Set<string> 
   return loaded
 }
 
-/** Tools of lazy servers the user has not loaded; 1.x effectiveDeny minus the explicit list. */
-export function lazyDeny(lazy: LazyState, known: readonly string[], sessionId?: string): string[] {
+/**
+ * Tools of lazy servers the user has not loaded; 1.x effectiveDeny minus the explicit list.
+ * Host-managed on-demand servers are excluded defensively too, so a stale persisted entry can
+ * never hide raw tools that DSH registers after its load_tools call.
+ */
+export function lazyDeny(lazy: LazyState, known: readonly string[], sessionId?: string, hostManaged?: ReadonlySet<string>): string[] {
   const servers = new Set(lazy.servers)
+  if (hostManaged !== undefined) for (const server of hostManaged) servers.delete(server)
   if (servers.size === 0) return []
   const loaded = lazyLoadedFor(lazy, sessionId)
   const out: string[] = []
   for (const name of known) {
+    if (isHostMcpLoader(name)) continue
     const server = serverOf(name)
     if (server !== null && servers.has(server) && !loaded.has(name)) out.push(name)
   }
@@ -380,6 +388,7 @@ export function lazyReport(lazy: LazyState, known: readonly string[], sessionId?
   for (const server of lazy.servers) rows.set(server, { server, total: 0, loaded: 0, tools: [] })
   const loaded = lazyLoadedFor(lazy, sessionId)
   for (const name of known) {
+    if (isHostMcpLoader(name)) continue
     const server = serverOf(name)
     const row = server === null ? undefined : rows.get(server)
     if (row === undefined) continue
@@ -448,6 +457,31 @@ function clearServerLazy(lazy: LazyState, server: string): void {
     const name = key.includes('\u0000') ? key.slice(key.indexOf('\u0000') + 1) : key
     if (names.has(name) || serverOf(name) === server) delete lazy.loadedAt[key]
   }
+}
+
+/**
+ * Drop every tool-hub lazy trace for servers now owned by DSH's native on-demand loader.
+ *
+ * A server can already be in `lazy.servers` when its row is changed to `toolLoading: on-demand`
+ * outside this panel (for example in Connectors). Keeping that entry would let ToolMask hide raw
+ * tools registered after load_tools, while the MCP view no longer offers its old lazy switch.
+ * Returns true only when state changed; unrelated lazy servers and the shared on-demand group
+ * cache under the same module key are preserved.
+ */
+export function clearHostManagedLazy(state: StateV2, hostManaged: Iterable<string>): boolean {
+  const managed = new Set<string>()
+  for (const entry of hostManaged) {
+    const server = typeof entry === 'string' ? entry.trim() : ''
+    if (SERVER_NAME.test(server)) managed.add(server)
+  }
+  if (managed.size === 0) return false
+  const lazy = readLazy(state)
+  const before = JSON.stringify(lazy)
+  lazy.servers = lazy.servers.filter(server => !managed.has(server))
+  for (const server of managed) clearServerLazy(lazy, server)
+  if (JSON.stringify(lazy) === before) return false
+  writeLazy(state, lazy)
+  return true
 }
 
 export function changeLazy(state: StateV2, patch: LazyPatch, known: readonly string[], now = Date.now()): LazyState {
@@ -845,7 +879,7 @@ export async function applySurface(options: SurfaceApplyOptions): Promise<Surfac
 
 // -- schema cost -------------------------------------------------------------
 
-/** The tools service that answers definitions(); the mask port and this reader stay separate. */
+/** The tools service that answers getAll() (legacy: definitions()); the mask port stays separate. */
 export const TOOLS_SERVICE = 'tools'
 
 /**
@@ -893,39 +927,30 @@ export function toolCostReport(definitions: readonly unknown[]): ToolCostReport 
   return { tools, total, mode: TOOL_COST_MODE }
 }
 
-type DefinitionsCall = (this: unknown, ...args: unknown[]) => unknown
-
 /**
  * The host's tool definitions, or a capability-missing failure.
  *
- * definitions() is optional on the tools service and its arity is not part of the contract: the
- * panel first asks for the two-argument form (agent scope, filter) and retries with one argument
- * when the host refuses that call. A host without the service, or whose call fails both ways,
- * degrades to capability-missing - the tools page still works, it just shows no costs.
+ * Current DSH returns the native root's definitions from `tools.getAll()`; older hosts exposed
+ * `definitions()` with different arities. Both are read through the shared inventory helper. A
+ * host without a working reader degrades to capability-missing - the tools page still works, it
+ * just shows no costs.
  */
 export async function readToolDefinitions(services: { get(name: string): unknown }): Promise<unknown[]> {
   const raw = services.get(TOOLS_SERVICE)
   if (raw === null || typeof raw !== 'object') {
     throw fail('capability-missing', 'no ' + TOOLS_SERVICE + ' service: cannot estimate tool schema cost')
   }
-  const definitions = (raw as { definitions?: unknown }).definitions
-  if (typeof definitions !== 'function') {
-    throw fail('capability-missing', TOOLS_SERVICE + '.definitions() is not available: cannot estimate tool schema cost')
+  const inventory = readToolInventory(raw)
+  if (!inventory.hasDefinitions) {
+    const legacy = typeof (raw as { definitions?: unknown }).definitions === 'function'
+    throw fail(
+      'capability-missing',
+      legacy
+        ? TOOLS_SERVICE + '.definitions() failed: cannot estimate tool schema cost'
+        : TOOLS_SERVICE + '.getAll() is not available: cannot estimate tool schema cost',
+    )
   }
-  const call = definitions as DefinitionsCall
-  let list: unknown
-  try {
-    list = await call.call(raw, undefined, undefined)
-  }
-  catch {
-    try {
-      list = await call.call(raw, undefined)
-    }
-    catch (error) {
-      throw fail('capability-missing', TOOLS_SERVICE + '.definitions() failed: ' + errorText(error))
-    }
-  }
-  return Array.isArray(list) ? list : []
+  return inventory.definitions
 }
 
 // -- ops ---------------------------------------------------------------------
@@ -939,7 +964,7 @@ function requireDeny(payload: unknown): string[] {
   const body = asRecord(payload)
   if (!Array.isArray(body.deny)) throw fail('bad-payload', 'deny must be an array of tool names')
   const names = toolNames(body.deny)
-  const reserved = names.filter(name => RESERVED_TOOLS.has(name))
+  const reserved = names.filter(name => isReservedToolName(name))
   if (reserved.length > 0) {
     throw fail('reserved-tool', 'these names are reserved and cannot be masked: ' + reserved.slice(0, 3).join(', '), { names: reserved })
   }
@@ -948,7 +973,11 @@ function requireDeny(payload: unknown): string[] {
 
 async function maskAfter(state: StateV2, env: HostEnv, sessionId?: string): Promise<SurfaceApplyResult> {
   const port = resolveSurfacePort(env.services)
-  const mask = env.services.get('toolHub.mask') as { setLazy?: (lazy: LazyState, known: readonly string[] | null) => void } | undefined
+  const mask = env.services.get('toolHub.mask') as {
+    setLazy?: (lazy: LazyState, known: readonly string[] | null) => void
+    setHostManagedServers?: (servers: readonly string[]) => void
+  } | undefined
+  mask?.setHostManagedServers?.([...await hostOnDemandServers(env)])
   mask?.setLazy?.(readLazy(state), port?.known() ?? null)
   const result = await applySurface({ state, services: env.services, sessionId })
   if (!result.ok) env.log('warn', '[tool-hub] tool mask refused: ' + (result.message ?? result.status))
@@ -973,7 +1002,7 @@ const toolToggle: OpHandler = async (payload, env) => {
   const body = asRecord(payload)
   const name = toolNames([body.name])[0] ?? ''
   if (name === '') throw fail('bad-payload', 'name is required')
-  if (RESERVED_TOOLS.has(name)) throw fail('reserved-tool', 'this name is reserved and cannot be masked: ' + name)
+  if (isReservedToolName(name)) throw fail('reserved-tool', 'this name is reserved and cannot be masked: ' + name)
   const port = resolveSurfacePort(env.services)
   const known = port?.known() ?? null
   if (known !== null && !known.includes(name) && serverOf(name) === null) throw fail('unknown-tool', 'not a tool of this host: ' + name)
@@ -1047,6 +1076,14 @@ const toolCosts: OpHandler = async (payload, env) => {
 const lazySet: OpHandler = async (payload, env) => {
   const body = asRecord(payload)
   if (typeof body.server !== 'string' || body.server.trim() === '') throw fail('bad-payload', 'server is required')
+  const hostManaged = await hostOnDemandServers(env)
+  if (clearHostManagedLazy(env.state, hostManaged)) {
+    await env.save('lazy-host-managed')
+    await maskAfter(env.state, env)
+  }
+  if (body.on === true && hostManaged.has(body.server.trim())) {
+    throw fail('host-on-demand', 'server "' + body.server.trim() + '" uses DSH native toolLoading: on-demand; manage it in the host/Connectors, not tool-hub lazy start')
+  }
   const known = resolveSurfacePort(env.services)?.known() ?? []
   changeLazy(env.state, { server: body.server, on: body.on === true }, known)
   const backup = await env.save('lazy-set')
@@ -1097,6 +1134,19 @@ const lazyToggle: OpHandler = async (payload, env) => {
   if (typeof body.sessionId === 'string' && body.sessionId.trim() !== '') patch.sessionId = body.sessionId.trim()
   if (Array.isArray(body.names)) patch.names = asStringList(body.names)
   if (patch.server === undefined && patch.names === undefined) throw fail('bad-payload', 'pass server or names')
+  if (patch.load === true) {
+    const hostOnDemand = await hostOnDemandServers(env)
+    const touched = new Set<string>()
+    if (patch.server !== undefined) touched.add(patch.server)
+    for (const name of patch.names ?? []) {
+      const server = serverOf(name)
+      if (server !== null) touched.add(server)
+    }
+    const managed = [...touched].filter(server => hostOnDemand.has(server))
+    if (managed.length > 0) {
+      throw fail('host-on-demand', 'server(s) ' + managed.join(', ') + ' use DSH native toolLoading: on-demand; load them through the host loader, not tool-hub lazy load')
+    }
+  }
   const known = resolveSurfacePort(env.services)?.known() ?? []
   changeLazy(env.state, patch, known)
   const backup = await env.save(patch.load === true ? 'lazy-load' : 'lazy-unload')
@@ -1246,7 +1296,7 @@ export function toolSurfaceDomain(): DomainRegistration {
         { id: 'tool.import', write: true, audit: false, note: 'Merges another panel tool deny list into state.json, filtered to tools this host can restrict.' },
         { id: 'tool.plan', write: false, audit: false, note: 'Reports the merged deny list and its per-source attribution; touches nothing.' },
         { id: 'tool.describe', write: false, audit: false, note: 'Renders the surface report plus the lazy catalog prompt; touches nothing.' },
-        { id: 'tool.costs', write: false, audit: false, note: 'Estimates each tool schema as JSON ÷4 tokens and sums the catalog; reads tools.definitions() and writes nothing.' },
+        { id: 'tool.costs', write: false, audit: false, note: 'Estimates each tool schema as JSON ÷4 tokens and sums the catalog; reads tools.getAll() (legacy: definitions()) and writes nothing.' },
         { id: 'session.open', write: true, audit: true, note: 'Opens one on-demand group for a session: writes the cache and refreshes the per-agent masks.' },
         { id: 'session.close', write: true, audit: true, note: 'Closes one on-demand group for a session; the panel uses this, the model never needs it.' },
         { id: 'tool.catalog', write: false, audit: false, note: 'Reports groups with their on-demand flag and open state, the lazy catalog and the reserved names.' },

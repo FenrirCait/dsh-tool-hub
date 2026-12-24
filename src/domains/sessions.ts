@@ -15,6 +15,8 @@
  */
 import type { DomainRegistration, HostEnv, OpHandler } from '../shared/contract.js'
 import type { StateV2 } from '../core/state.js'
+import { readToolInventory } from '../core/tool-inventory.js'
+import { isReservedToolName } from '../core/tool-names.js'
 import {
   applySurface,
   asRecord,
@@ -154,6 +156,9 @@ export interface SwitchCounts {
 }
 
 const RESERVED_SWITCH = new Set(['run_code', 'tool_switch', 'tool_list', 'hub_tools'])
+function switchReserved(name: string): boolean {
+  return RESERVED_SWITCH.has(name) || isReservedToolName(name)
+}
 
 interface ToolView {
   known: string[]
@@ -161,17 +166,10 @@ interface ToolView {
 }
 
 function toolViewOf(env: HostEnv): ToolView {
-  try {
-    const tools = env.services.get('tools') as { view?: (scope?: unknown) => unknown } | undefined
-    const view = tools?.view?.(undefined)
-    const record = asRecord(view)
-    const known = asStringList(record.knownNames)
-    const restrictable = new Set(asStringList(record.restrictableNames))
-    return { known, restrictable }
-  }
-  catch {
-    return { known: [], restrictable: new Set() }
-  }
+  // Current DSH: getAll() + restrict({deny}) accept every non-reserved inherited name, including
+  // tools that have not arrived yet. Legacy hosts keep reporting exact restrictableNames.
+  const inventory = readToolInventory(env.services.get('tools'))
+  return { known: inventory.known, restrictable: new Set(inventory.restrictable) }
 }
 
 function groupTargets(state: StateV2): Array<{ name: string; tools: string[] }> {
@@ -193,15 +191,15 @@ export function resolveSwitchTargets(
   needle: string,
 ): { names: string[]; label: string } | { error: string } {
   const wanted = needle.trim()
-  const usable = known.filter(name => restrictable.has(name) && !RESERVED_SWITCH.has(name))
+  const usable = known.filter(name => restrictable.has(name) && !switchReserved(name))
   if (wanted === '' || wanted.toLowerCase() === 'all' || wanted === '全部') {
     return { names: usable, label: 'all' }
   }
-  const exact = known.filter(name => name === wanted && restrictable.has(name) && !RESERVED_SWITCH.has(name))
+  const exact = known.filter(name => name === wanted && restrictable.has(name) && !switchReserved(name))
   if (exact.length > 0) return { names: exact, label: wanted }
   const group = groups.find(item => item.name.toLowerCase() === wanted.toLowerCase())
   if (group !== undefined) {
-    const names = group.tools.filter(name => restrictable.has(name) && !RESERVED_SWITCH.has(name))
+    const names = group.tools.filter(name => restrictable.has(name) && !switchReserved(name))
     if (names.length === 0) return { error: 'that group has no switchable tools' }
     return { names, label: group.name }
   }
@@ -217,7 +215,7 @@ export function sessionCounts(
   restrictable: ReadonlySet<string>,
 ): SwitchCounts & { mode: 'all' | 'custom'; missing: string[] } {
   const denied = new Set(state.sessions[sessionId] ?? [])
-  const switchable = known.filter(name => restrictable.has(name) && !RESERVED_SWITCH.has(name))
+  const switchable = known.filter(name => restrictable.has(name) && !switchReserved(name))
   const disabled = switchable.filter(name => denied.has(name)).length
   const missing = [...denied].filter(name => !known.includes(name)).sort()
   return {

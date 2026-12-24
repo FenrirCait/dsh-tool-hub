@@ -39,13 +39,30 @@ export function toolNames(value: unknown): string[] {
  */
 export const RESERVED_TOOLS: ReadonlySet<string> = new Set(['run_code', 'tool_switch', 'tool_list', 'hub_tools'])
 
+/**
+ * DSH 0.3's native on-demand MCP loader is `mcp__<server>__load_tools` (server names are
+ * `[A-Za-z0-9_-]{1,32}`). It is the only door into that server's raw tools, so a mask or a
+ * session switch must never hide it. The name is dynamic per server and cannot sit in the static
+ * RESERVED_TOOLS set above.
+ */
+const HOST_MCP_LOADER = /^mcp__[A-Za-z0-9_-]{1,32}__load_tools$/
+
+export function isHostMcpLoader(name: unknown): boolean {
+  return typeof name === 'string' && HOST_MCP_LOADER.test(name)
+}
+
+/** Static panel/PTC doors plus the host's per-server on-demand MCP loader. */
+export function isReservedToolName(name: unknown): boolean {
+  return typeof name === 'string' && (RESERVED_TOOLS.has(name) || isHostMcpLoader(name))
+}
+
 /** Names a mask may hide: trimmed, deduplicated, reserved names dropped. */
 export function maskable(names: readonly string[]): string[] {
   const out: string[] = []
   const seen = new Set<string>()
   for (const entry of names) {
     const name = toolName(entry)
-    if (name === null || RESERVED_TOOLS.has(name) || seen.has(name)) continue
+    if (name === null || isReservedToolName(name) || seen.has(name)) continue
     seen.add(name)
     out.push(name)
   }
@@ -59,7 +76,7 @@ export function reservedAmong(lists: Iterable<readonly string[]>): string[] {
   for (const list of lists) {
     for (const entry of list) {
       const name = toolName(entry)
-      if (name === null || !RESERVED_TOOLS.has(name) || seen.has(name)) continue
+    if (name === null || !isReservedToolName(name) || seen.has(name)) continue
       seen.add(name)
       out.push(name)
     }

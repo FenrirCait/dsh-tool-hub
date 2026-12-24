@@ -289,6 +289,20 @@ check('lazy: a global load is visible in every session', () => {
   mask.setLazySource({ servers: ['srv'], loaded: ['mcp__srv__a'], sessions: {}, loadedAt: {} }, ['mcp__srv__a'])
   equal(mask.denyFor(host.agents[0]), [])
 })
+check('lazy: host-managed on-demand ignores stale entries, including raw tools registered later', () => {
+  const host = makeHost({ known: ['mcp__srv__load_tools', 'mcp__srv__late'] })
+  host.addAgent('a', { session: 's1' })
+  const mask = attachToolMask(host.ctx, {})
+  const stale = { servers: ['srv', 'other'], loaded: [], sessions: { s1: ['mcp__other__a'] }, loadedAt: {} }
+  mask.setLazySource(stale, ['mcp__srv__load_tools', 'mcp__srv__late', 'mcp__other__a', 'mcp__other__b'])
+  equal(mask.denyFor(host.agents[0]), ['mcp__other__b', 'mcp__srv__late'])
+  mask.setHostManagedServers(['srv'])
+  equal(mask.denyFor(host.agents[0]), ['mcp__other__b'])
+  // Even if an old lazy source is installed again, the host-managed exclusion stays defensive.
+  mask.setLazySource({ servers: ['srv'], loaded: [], sessions: {}, loadedAt: {} }, ['mcp__srv__load_tools', 'mcp__srv__late'])
+  equal(mask.denyFor(host.agents[0]), [])
+  equal(mask.info().mounted, 0, 'stale sole lazy server leaves no mounted restriction')
+})
 check('agent disposed: its id is forgotten, a recreated id mounts again', () => {
   const host = makeHost()
   const first = host.addAgent('a1')

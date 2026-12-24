@@ -40,12 +40,14 @@ switches, groups, and presets.
 
 ## Install
 
-Requires a DSH host that can install a GitHub plugin bundle.
+Requires a DSH host that can install a GitHub plugin bundle. Release 2.7.0 targets DSH
+`^0.3.0-rc.5` (declared as `engines.dsh`; verified against `0.3.0-rc.5`). The host readers keep a
+legacy fallback for older tool-registry shapes, but the release manifest does not admit DSH 0.2.x.
 
 Pinned release, recommended:
 
 ```bash
-dsh plugin --profile <profile> add github:FenrirCait/dsh-tool-hub#v2.5.1
+dsh plugin --profile <profile> add github:FenrirCait/dsh-tool-hub#v2.7.0
 ```
 
 From a local checkout:
@@ -195,6 +197,17 @@ manager and can be uninstalled independently. It follows codex-ui's own attribut
   and the host's HMR watcher reloads it on save. A **Test** button in that dialog starts the server
   as currently typed (saved or not), runs initialize + tools/list, reports the tool count and how
   long it took, then kills the process — nothing is registered and nothing is written.
+  On DSH 0.3 with the optional official `dsh-client-ui-connectors` bundle, native
+  `@deepseek-ai/dsh-mcp-manager/server` rows are listed read-only with live `mcpManager` status
+  (connected tool count, waiting for credentials/authorization, reconnect attempts, failures).
+  Add, edit, raw-write, delete and OAuth belong to **Plugins → Connectors**; the notice opens the
+  official Plugins page, then the **Connectors** tab is one click away. The whole-row switch still
+  uses the host Plugin Manager. Legacy `@deepseek-ai/dsh-mcp-client` rows remain editable as the
+  fallback, but the panel stops creating new legacy rows while native Connectors is active.
+  Servers configured with `toolLoading: "on-demand"` show **Host on-demand**: tool-hub's own lazy
+  switch is disabled for them and their `mcp__<server>__load_tools` loader is protected from masks.
+  If such a server was previously lazy in tool-hub, the switch to host-managed mode automatically
+  removes its old tool-hub lazy entry, loads and timestamps; unrelated lazy servers are preserved.
 
 - **Tool-level masking for MCP servers.** Every MCP row has a **Tools** button listing that
   server's tools; unchecking one removes it from what the model can see in *every* session of this

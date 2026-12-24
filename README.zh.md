@@ -31,12 +31,13 @@
 
 ## 安装
 
-需要能安装 GitHub 插件 bundle 的 DSH 宿主。
+需要能安装 GitHub 插件 bundle 的 DSH 宿主。2.7.0 面向 DSH `^0.3.0-rc.5`（写在 `engines.dsh`，
+已在 `0.3.0-rc.5` 实测）；宿主读取层保留旧工具注册表形状的回退，但发布清单不接纳 DSH 0.2.x。
 
 推荐固定 release：
 
 ```bash
-dsh plugin --profile <profile> add github:FenrirCait/dsh-tool-hub#v2.5.1
+dsh plugin --profile <profile> add github:FenrirCait/dsh-tool-hub#v2.7.0
 ```
 
 从本地目录安装：
@@ -152,6 +153,15 @@ codex-ui 自己的属性和 CSS 变量：
   部分逐字保留，保存后由宿主自己的 HMR 监听热加载。对话框里的**测试连接**会按当前填的值（不论是否
   保存）临时起一次服务器，跑 initialize + tools/list，回报工具数量与耗时，然后结束进程——
   不注册任何工具，也不写文件。
+  DSH 0.3 启用官方可选连接器 `dsh-client-ui-connectors` 时，原生
+  `@deepseek-ai/dsh-mcp-manager/server` 行会在总控台只读列出，并显示 `mcpManager` 的实时状态
+  （已连接工具数、等待凭据/授权、重连次数、失败原因等）。新增、编辑、原文写入、删除和 OAuth
+  由官方「插件 → 连接器」负责；提示条的「打开官方插件页」会到官方 Plugins 页，再点“连接器”标签
+  即可。整行启停仍走宿主插件管理器。旧式 `@deepseek-ai/dsh-mcp-client` 行继续可编辑兜底，但原生
+  连接器可用时不再新建旧式行。配置了 `toolLoading: "on-demand"` 的服务器显示「宿主按需」：禁用
+  tool-hub 自有懒启动，并保护其 `mcp__<server>__load_tools` loader 不被遮罩、分组或会话开关影响。
+  若该服务器此前已在 tool-hub 开启懒启动，切到宿主按需后会自动清理它残留的懒加载登记、全局/会话
+  加载记录和时间戳，其他懒加载服务器不受影响。
 
 - **MCP 工具级的屏蔽。** 每个 MCP 行都有一个「工具」按钮，列出该服务器的工具；取消勾选后，它会在
   **本安装的所有会话**里从模型可见的工具表中消失，而不只是界面上不显示。宿主只支持通过作用域的
