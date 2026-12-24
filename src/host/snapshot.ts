@@ -23,7 +23,7 @@ import {
 } from '../domains/mcp.js'
 import { scanPatchBlocks } from '../core/patch-blocks.js'
 import { readMode } from '../domains/scenes.js'
-import { readLazy, serverOf, toolDenyReasons, type PresetDenySource, type ToolDenyReason } from '../domains/tool-surface.js'
+import { clearHostManagedLazy, readLazy, serverOf, toolDenyReasons, type PresetDenySource, type ToolDenyReason } from '../domains/tool-surface.js'
 import type { GroupRecord } from '../domains/groups.js'
 import type { ExtensionStatus } from './extensions.js'
 import type { SkillVisibilityRegistry } from './skill-visibility.js'
@@ -363,6 +363,19 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<Record<string, 
   const installedBundles = withInstalledBundles([...enriched, ...patchOnlyMcpPlugins(mcpRows)], bundles.rows)
   const plugins = installedBundles.plugins
   const hostOnDemand = new Set(mcpRows.filter(row => row.toolLoading === 'on-demand').map(row => row.name))
+  // Fallback for a profile edited outside tool-hub: even if no tools/change reached the runtime,
+  // a snapshot must not advertise stale lazy servers or leave the mask enforcing them.
+  if (clearHostManagedLazy(env.state, hostOnDemand)) {
+    try {
+      await env.save('lazy-host-managed')
+    }
+    catch (error) {
+      env.log('warn', '[tool-hub] failed to persist host-managed lazy cleanup: ' + String((error as Error)?.message ?? error))
+    }
+    const mask = env.services.get('toolHub.mask') as { setLazy?: (lazy: ReturnType<typeof readLazy>, known: readonly string[] | null) => void } | undefined
+    const port = env.services.get('toolHub.surface') as { known?: () => string[] | null } | undefined
+    mask?.setLazy?.(readLazy(env.state), port?.known?.() ?? null)
+  }
   const tools = toolRows(env, groups, presets, hostOnDemand)
   const configuredMcp = new Set(mcpRows.map(row => row.name))
   const externalMcp = [...new Set(tools.map(row => row.server).filter((name): name is string => name !== null && !configuredMcp.has(name)))].sort()

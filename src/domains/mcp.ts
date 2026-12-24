@@ -206,7 +206,7 @@ export function backupsDir(): string {
  * would point every MCP write at an arbitrary file. It is accepted only when it resolves inside the
  * profile directory and still names cordis.patch.yml; otherwise the profile's own patch path is used.
  */
-export function patchPathFor(env: HostEnv): string | null {
+export function patchPathFor(env: Pick<HostEnv, 'services'>): string | null {
   const profile = env.services.get('profileContext') as { dir?: unknown } | undefined
   const profileDir = typeof profile?.dir === 'string' && profile.dir !== '' ? resolve(profile.dir) : null
   const editor = env.services.get('configEditor') as { documentPath?: unknown } | undefined
@@ -892,7 +892,7 @@ export function attachNativeMcpStatuses(rows: McpServerRow[], services: { get(na
 }
 
 /** Names of configured servers whose tools DSH itself keeps on-demand. */
-export async function hostOnDemandServers(env: HostEnv): Promise<Set<string>> {
+export async function hostOnDemandServers(env: Pick<HostEnv, 'services'>): Promise<Set<string>> {
   const patch = patchPathFor(env)
   if (patch === null) return new Set()
   try {

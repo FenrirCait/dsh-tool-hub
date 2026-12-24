@@ -193,6 +193,8 @@ export class ToolMask {
   /** Lazy servers and their loads; resolved per agent because a session load is private. */
   private lazy: LazyState | null = null
   private lazyKnown: string[] | null = null
+  /** Servers whose tools DSH loads itself; stale lazy entries for these are never enforced. */
+  private hostManaged: ReadonlySet<string> = new Set()
   /** Replay results keyed by (sessionId, seq): the O(seq) walk runs once per watermark. */
   private readonly openCache = new Map<string, ReadonlySet<string>>()
   /** Opens this process applied before the session log carried their result. */
@@ -248,9 +250,19 @@ export class ToolMask {
     this.refresh()
   }
 
+  /**
+   * Tell the mask which MCP servers have moved to the host's native on-demand loader. This is a
+   * defensive filter as well as an optimization: even before persisted lazy state is reconciled,
+   * late-registered raw tools of these servers must never be hidden by an old tool-hub entry.
+   */
+  setHostManagedServers(servers: readonly string[]): void {
+    this.hostManaged = new Set(servers.filter(name => typeof name === 'string' && name !== ''))
+    this.refresh()
+  }
+
   private lazyDenyFor(agent: AgentLike | undefined): string[] {
     if (this.lazy === null || this.lazyKnown === null) return []
-    return lazyDeny(this.lazy, this.lazyKnown, this.sessionIdOf(agent))
+    return lazyDeny(this.lazy, this.lazyKnown, this.sessionIdOf(agent), this.hostManaged)
   }
 
   private refresh(): void {
@@ -273,7 +285,7 @@ export class ToolMask {
   private hasWork(): boolean {
     if (this.deny().length > 0 || this.sessionDeny.size > 0 || this.sessionAllow.size > 0) return true
     if (this.workspaceDeny.size > 0 || this.subagentAllow.length > 0 || this.subagentDeny.length > 0) return true
-    if ((this.lazy?.servers.length ?? 0) > 0) return true
+    if (this.lazy?.servers.some(server => !this.hostManaged.has(server)) === true) return true
     return this.onDemandGroups().length > 0
   }
 
@@ -929,6 +941,7 @@ export function surfacePort(mask: ToolMask): {
 /** Read-only control surface for ops that own a session overlay. */
 export interface MaskControl {
   setLazy(lazy: LazyState, known: readonly string[] | null): void
+  setHostManagedServers(servers: readonly string[]): void
   setSessionDeny(sessionId: string, names: string[]): void
   setSessionAllow(sessionId: string, names: string[]): void
   setWorkspaceDeny(key: string, names: string[]): void
@@ -947,6 +960,7 @@ export interface MaskControl {
 export function maskControl(mask: ToolMask): MaskControl {
   return {
     setLazy: (lazy, known) => mask.setLazySource(lazy, known),
+    setHostManagedServers: servers => mask.setHostManagedServers(servers),
     setSessionDeny: (sessionId, names) => mask.setSessionDeny(sessionId, names),
     setSessionAllow: (sessionId, names) => mask.setSessionAllow(sessionId, names),
     setWorkspaceDeny: (key, names) => mask.setWorkspaceDeny(key, names),

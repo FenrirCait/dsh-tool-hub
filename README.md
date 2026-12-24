@@ -206,6 +206,8 @@ manager and can be uninstalled independently. It follows codex-ui's own attribut
   fallback, but the panel stops creating new legacy rows while native Connectors is active.
   Servers configured with `toolLoading: "on-demand"` show **Host on-demand**: tool-hub's own lazy
   switch is disabled for them and their `mcp__<server>__load_tools` loader is protected from masks.
+  If such a server was previously lazy in tool-hub, the switch to host-managed mode automatically
+  removes its old tool-hub lazy entry, loads and timestamps; unrelated lazy servers are preserved.
 
 - **Tool-level masking for MCP servers.** Every MCP row has a **Tools** button listing that
   server's tools; unchecking one removes it from what the model can see in *every* session of this

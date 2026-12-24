@@ -20,7 +20,8 @@ const { isHostMcpLoader, isReservedToolName, maskable } = await load('core', 'to
 const { readToolInventory } = await load('core', 'tool-inventory.js')
 const mcp = await load('domains', 'mcp.js')
 const { resolveSwitchTargets } = await load('domains', 'sessions.js')
-const { toolSurfaceDomain } = await load('domains', 'tool-surface.js')
+const toolSurface = await load('domains', 'tool-surface.js')
+const { toolSurfaceDomain } = toolSurface
 const { buildSnapshot } = await load('host', 'snapshot.js')
 
 const NATIVE = '@deepseek-ai/dsh-mcp-manager/server'
@@ -251,6 +252,72 @@ try {
     return 'loader reserved for mask/toggle/lazy; eager legacy lazy still works'
   })
 
+  await check('reconcile: stale lazy lists/loads/timestamps for host-managed server are removed, others preserved', () => {
+    const state = emptyState()
+    toolSurface.writeOpen(state, { s1: ['opened-group'] })
+    toolSurface.changeLazy(state, { server: 'native-one', on: true }, [])
+    toolSurface.changeLazy(state, { server: 'legacy-one', on: true }, [])
+    toolSurface.changeLazy(state, { names: ['mcp__native-one__beta', 'mcp__legacy-one__alpha'], load: true }, [])
+    toolSurface.changeLazy(state, { names: ['mcp__native-one__alpha', 'mcp__legacy-one__alpha'], load: true, sessionId: 's1' }, [])
+    const before = toolSurface.readLazy(state)
+    assert.deepEqual(before.servers, ['native-one', 'legacy-one'])
+    assert.ok(before.loaded.includes('mcp__native-one__beta'))
+    assert.ok(before.sessions.s1.includes('mcp__native-one__alpha'))
+    assert.equal(toolSurface.clearHostManagedLazy(state, new Set(['native-one'])), true)
+    const after = toolSurface.readLazy(state)
+    assert.deepEqual(after.servers, ['legacy-one'])
+    assert.deepEqual(after.loaded, ['mcp__legacy-one__alpha'])
+    assert.deepEqual(after.sessions, { s1: ['mcp__legacy-one__alpha'] })
+    assert.deepEqual(Object.keys(after.loadedAt).sort(), ['mcp__legacy-one__alpha', 's1\u0000mcp__legacy-one__alpha'])
+    assert.deepEqual(toolSurface.readOpen(state), { s1: ['opened-group'] }, 'shared module open cache survives cleanup')
+    assert.equal(toolSurface.clearHostManagedLazy(state, new Set(['native-one'])), false, 'second cleanup is a no-op')
+    const stale = { servers: ['native-one', 'legacy-one'], loaded: [], sessions: {}, loadedAt: {} }
+    assert.deepEqual(
+      toolSurface.lazyDeny(stale, ['mcp__native-one__load_tools', 'mcp__native-one__alpha', 'mcp__legacy-one__alpha'], undefined, new Set(['native-one'])),
+      ['mcp__legacy-one__alpha'],
+      'defensive mask exclusion ignores stale state even before persistence cleanup',
+    )
+    return 'servers, global/session loads, timestamps cleared; unrelated server and open cache kept'
+  })
+
+  await check('lazy.set: stale state is persisted-cleared before host-on-demand refusal or explicit disable', async () => {
+    const surface = toolSurfaceDomain()
+    const makeEnv = state => {
+      const saves = []
+      const maskUpdates = []
+      const control = {
+        setHostManagedServers(names) { maskUpdates.push(['managed', [...names]]) },
+        setLazy(lazy) { maskUpdates.push(['lazy', [...lazy.servers], [...lazy.loaded]]) },
+      }
+      return {
+        saves,
+        maskUpdates,
+        env: { state, services: { get: name => name === 'toolHub.mask' ? control : name === 'profileContext' ? { dir: profile } : undefined }, save: async reason => { saves.push(reason); return null }, log: () => {}, now: () => Date.now() },
+      }
+    }
+    const refusedState = emptyState()
+    toolSurface.changeLazy(refusedState, { server: 'native-one', on: true }, [])
+    toolSurface.changeLazy(refusedState, { names: ['mcp__native-one__alpha'], load: true }, [])
+    const refused = makeEnv(refusedState)
+    let refusal = null
+    try { await surface.handlers['lazy.set']({ server: 'native-one', on: true }, refused.env) }
+    catch (error) { refusal = error }
+    assert.ok(refusal !== null, 'host-on-demand refusal still throws a coded DomainFailure')
+    assert.equal(refusal.code, 'host-on-demand')
+    assert.deepEqual(toolSurface.readLazy(refusedState), { servers: [], loaded: [], sessions: {}, loadedAt: {} })
+    assert.deepEqual(refused.saves, ['lazy-host-managed'])
+    assert.ok(refused.maskUpdates.some(update => update[0] === 'lazy' && update.length === 3 && update[1].length === 0 && update[2].length === 0))
+    assert.ok(refused.maskUpdates.some(update => update[0] === 'managed' && update[1].join(',') === 'native-one'))
+    const offState = emptyState()
+    toolSurface.changeLazy(offState, { server: 'native-one', on: true }, [])
+    const off = makeEnv(offState)
+    const disabled = await surface.handlers['lazy.set']({ server: 'native-one', on: false }, off.env)
+    assert.deepEqual(disabled.lazy, [])
+    assert.deepEqual(toolSurface.readLazy(offState).servers, [])
+    assert.deepEqual(off.saves, ['lazy-host-managed', 'lazy-set'])
+    return 'on refused after cleanup; explicit off stays a valid cleanup path'
+  })
+
   await check('snapshot: native row badges/status fields, editable legacy row, protected loader', async () => {
     const nativeTools = [
       { name: 'mcp__native-one__load_tools' },
@@ -260,11 +327,19 @@ try {
       { name: 'hub_tools' },
     ]
     const toolService = { getAll(scope) { assert.equal(this, toolService); assert.equal(scope, undefined); return nativeTools } }
-    const allServices = { ...services, tools: toolService, pluginManager, profileContext: { dir: profile } }
+    const state = emptyState()
+    toolSurface.changeLazy(state, { server: 'native-one', on: true }, [])
+    const saves = []
+    const maskUpdates = []
+    const maskControl = { setLazy(lazy) { maskUpdates.push([...lazy.servers]) } }
+    const allServices = { ...services, tools: toolService, pluginManager, profileContext: { dir: profile }, 'toolHub.mask': maskControl }
     const snapshot = await buildSnapshot({
-      env: { state: emptyState(), services: { get: name => allServices[name] }, save: async () => null, log: () => {}, now: () => 1700000000000 },
+      env: { state, services: { get: name => allServices[name] }, save: async reason => { saves.push(reason); return null }, log: () => {}, now: () => 1700000000000 },
       registry: { list: () => [] },
     })
+    assert.deepEqual(saves, ['lazy-host-managed'], 'snapshot fallback persists stale-state cleanup once')
+    assert.deepEqual(toolSurface.readLazy(state), { servers: [], loaded: [], sessions: {}, loadedAt: {} })
+    assert.deepEqual(maskUpdates.at(-1), [], 'mask control receives the cleaned lazy view')
     assert.deepEqual(snapshot.nativeMcp, { manager: true, connectors: true })
     const nativeRow = snapshot.plugins.find(row => row.id === 'include:mcp-server-native')
     assert.equal(nativeRow.mcp, true)
@@ -285,9 +360,11 @@ try {
     assert.equal(rows['mcp__native-one__load_tools'].fixed, true)
     assert.equal(rows['mcp__native-one__alpha'].hostManaged, false)
     assert.equal(rows['mcp__native-one__alpha'].fixed, false)
+    assert.equal(rows['mcp__native-one__alpha'].lazyHidden, false, 'stale lazy state no longer hides late raw tools')
+    assert.equal(rows['mcp__native-one__alpha'].effective, true)
     assert.equal(rows['mcp__legacy-one__alpha'].fixed, false)
     assert.equal(rows.hub_tools.fixed, true)
-    return 'native status + readonly, legacy editable, only loader protected'
+    return 'native status + readonly, stale lazy reconciled, legacy editable, only loader protected'
   })
 } finally {
   for (const key of Object.keys(savedEnv)) {
