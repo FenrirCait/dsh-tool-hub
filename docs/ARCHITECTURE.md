@@ -39,6 +39,7 @@ sessions/scenes/mode），新增 settings 与 modules。v1 → v2 是纯函数 m
 - capabilities.ts 的每一项写清缺席后果；doctor 与设置页读同一份表。
 - engines.dsh 与客户端 peer 版本同源，上界显式。
 - 工具清单由 `src/core/tool-inventory.ts` 统一读取：当前 DSH 优先 `tools.getAll()`；已移除的 `tools.view()` / `tools.definitions()` 只作旧宿主回退。模型工具的参数使用当前 JSON Schema 形状，并保留 `output` 声明。
+- MCP 原生行 `@deepseek-ai/dsh-mcp-manager/server` 只读：状态从 `mcpManager.list()` 读取，配置/凭据/OAuth/删除交给官方 Connectors；旧式 `@deepseek-ai/dsh-mcp-client` 行保留编辑兜底。`toolLoading: on-demand` 由宿主管理，动态 loader `mcp__<server>__load_tools` 属全局保留名，不进 tool-hub 自有懒加载或遮罩。
 
 ## 构建与切换
 

@@ -1,6 +1,12 @@
 /**
- * MCP domain: the servers a profile declares as `@deepseek-ai/dsh-mcp-client` rows in its
- * `cordis.patch.yml`, with one row's `config` block editable at a time.
+ * MCP domain: the servers a profile declares as MCP rows in `cordis.patch.yml`.
+ *
+ * Two row generations exist on DSH 0.3:
+ *   - `@deepseek-ai/dsh-mcp-manager/server` is managed by the native Connectors UI and MCP
+ *     manager. Its full lifecycle (config, credentials, OAuth, restart and key cleanup) belongs
+ *     there, so this panel lists it with native runtime status but never edits or deletes it.
+ *   - `@deepseek-ai/dsh-mcp-client` is the legacy standalone generation. Existing rows remain
+ *     editable here as the fallback when the native bundle is absent or disabled.
  *
  * The whole point of this file is byte fidelity. A patch file is hand-written YAML carrying
  * comments, ordering and someone's careful indentation, so a writer here never re-serializes the
@@ -26,6 +32,15 @@ import type { DomainRegistration, HostEnv, OpHandler } from '../shared/contract.
 import type { OpDefinition } from '../shared/types.js'
 
 export const MCP_MODULE = '@deepseek-ai/dsh-mcp-client'
+/** DSH 0.3 native per-server row managed by Connectors / dsh-mcp-manager. */
+export const MCP_MANAGER_SERVER_MODULE = '@deepseek-ai/dsh-mcp-manager/server'
+/** Every loader module that represents one MCP server row. */
+export function isMcpServerModule(name: unknown): boolean {
+  return name === MCP_MODULE || name === MCP_MANAGER_SERVER_MODULE
+}
+export function isNativeMcpModule(name: unknown): boolean {
+  return name === MCP_MANAGER_SERVER_MODULE
+}
 /** Text fields the panel can edit, in form order. */
 export const SCALAR_KEYS = ['serverName', 'transport', 'command', 'cwd', 'url', 'toolCallTimeoutMs', 'failOnStartupError'] as const
 /** The config keys that carry credentials; their values never leave the host unmasked. */
@@ -54,6 +69,8 @@ export interface PatchDoc {
 export interface McpRow {
   id: string
   name: string | null
+  /** Module from the row's `name:` line; only MCP modules survive parsing. */
+  moduleName: string
   disabled: boolean
   config: Record<string, unknown>
   startLine: number
@@ -85,6 +102,13 @@ export interface McpServerRow {
   managedBy: string | null
   readOnlyReason: string | null
   name: string
+  moduleName: string
+  /** True for native mcp-manager/server rows: read-only for config/delete in this panel. */
+  native: boolean
+  /** Native MCP client loading mode; on-demand tools are owned by the host, not this panel. */
+  toolLoading: 'eager' | 'on-demand'
+  /** Runtime state reported by the native mcpManager service, when one is mounted. */
+  nativeStatus?: NativeMcpStatusSummary | null
   transport: string
   command: string
   url: string
@@ -94,6 +118,24 @@ export interface McpServerRow {
   config: Record<string, unknown> | null
   secretKeys: { env: string[]; headers: string[] }
   disabled: boolean
+}
+
+/** The JSON-safe subset of dsh-mcp-client connection status that the panel renders. */
+export interface NativeMcpStatusSummary {
+  state: string
+  toolCount?: number
+  attempt?: number
+  maxAttempts?: number
+  connectedAt?: number
+  lastError?: string
+  reason?: string
+}
+
+export interface NativeMcpAvailability {
+  /** Native dsh-mcp-manager service can report server status. */
+  manager: boolean
+  /** Official Connectors host service is active and is the editor for native rows. */
+  connectors: boolean
 }
 
 export interface DomainFailure {
@@ -113,6 +155,13 @@ export class McpError extends Error {
 
 function fail(code: string, message: string): never {
   throw new McpError(code, message)
+}
+
+/** Native manager/server rows are owned end-to-end by Connectors; this panel only reads them. */
+function assertLegacyWritable(row: McpRow): void {
+  if (isNativeMcpModule(row.moduleName)) {
+    fail('native-managed', 'mcp row "' + row.id + '" is managed by native Connectors; edit it in Plugins → Connectors')
+  }
 }
 
 export function failureOf(error: unknown): DomainFailure {
@@ -282,7 +331,7 @@ function parseBlock(lines: string[], from: number, to: number, indent: number): 
   return out
 }
 
-/** Every @deepseek-ai/dsh-mcp-client row in a patch file, in file order. */
+/** Every legacy client or native manager/server row in a patch file, in file order. */
 export function parseMcpRows(text: string): McpRow[] {
   const lines = splitDocument(text).lines
   const rows: McpRow[] = []
@@ -311,6 +360,7 @@ export function parseMcpRows(text: string): McpRow[] {
     const row: McpRow = {
       id,
       name: null,
+      moduleName: '',
       disabled: false,
       config: {},
       startLine: index,
@@ -335,7 +385,8 @@ export function parseMcpRows(text: string): McpRow[] {
       else if (key === 'disabled') row.disabled = parseScalar(pair[2] ?? '') === true
       else if (key === 'config') configLine = cursor
     }
-    if (row.name !== MCP_MODULE) continue
+    if (!isMcpServerModule(row.name)) continue
+    row.moduleName = row.name ?? ''
     if (configLine >= 0) {
       const configText = lines[configLine]
       const rest = configText === undefined ? '' : configText.slice(configText.indexOf(':') + 1).trim()
@@ -570,7 +621,7 @@ export function pairMcpRows(patchRows: McpRow[], loaderRows: LoaderRow[]): {
 } {
   const byPatchId = new Map<string, LoaderRow[]>()
   for (const row of loaderRows) {
-    if (row.moduleName !== MCP_MODULE) continue
+    if (!isMcpServerModule(row.moduleName)) continue
     if (typeof row.patchId !== 'string') continue
     const list = byPatchId.get(row.patchId) ?? []
     list.push(row)
@@ -604,21 +655,29 @@ export function mergeMcpRows(patchRows: McpRow[], loaderRows: LoaderRow[]): McpS
     const command = typeof config.command === 'string' ? config.command : ''
     const url = typeof config.url === 'string' ? config.url : ''
     const masked = maskConfigSecrets(config)
+    const moduleName = row.moduleName
+    const native = isNativeMcpModule(moduleName)
+    const toolLoading = config.toolLoading === 'on-demand' ? 'on-demand' : 'eager'
+    const structuralReason = row.managedBy !== null ? 'managed by ' + row.managedBy : row.configStart < 0 ? 'no config block' : null
     return {
       id: loader?.id ?? 'patch:' + row.id,
       patchId: row.id,
       entryId: loader?.id ?? null,
       occurrence: row.occurrence,
       managedBy: row.managedBy,
-      readOnlyReason: row.managedBy !== null ? 'managed by ' + row.managedBy : row.configStart < 0 ? 'no config block' : null,
+      readOnlyReason: structuralReason ?? (native ? 'managed by native Connectors' : null),
       name,
+      moduleName,
+      native,
+      toolLoading,
       transport,
       command,
       url,
       enabled: loader?.enabled === true,
       manageable: loader?.manageable === true,
-      // A row without a config block, or inside another panel's managed block, is not ours to write.
-      editable: row.configStart >= 0 && row.managedBy === null,
+      // Native manager/server rows belong to Connectors. A legacy row without a config block or
+      // inside another panel's managed block is likewise not ours to write.
+      editable: !native && row.configStart >= 0 && row.managedBy === null,
       config: masked.config,
       secretKeys: masked.secretKeys,
       disabled: row.disabled,
@@ -633,6 +692,9 @@ export function mergeMcpRows(patchRows: McpRow[], loaderRows: LoaderRow[]): McpS
       managedBy: null,
       readOnlyReason: 'no patch row',
       name: leftover.id,
+      moduleName: leftover.moduleName,
+      native: isNativeMcpModule(leftover.moduleName),
+      toolLoading: 'eager',
       transport: 'stdio',
       command: '',
       url: '',
@@ -764,6 +826,86 @@ async function withPatchLock<T>(patch: string, work: () => Promise<T>): Promise<
   }
 }
 
+/**
+ * Which native management surfaces are live. The Connectors host service exists only while the
+ * optional UI bundle is enabled; mcpManager is the runtime status oracle the manager owns.
+ */
+export function nativeMcpAvailability(services: { get(name: string): unknown }): NativeMcpAvailability {
+  let manager = false
+  let connectors = false
+  try {
+    const service = services.get('mcpManager') as { list?: unknown } | null | undefined
+    manager = typeof service?.list === 'function'
+  }
+  catch {
+    manager = false
+  }
+  try {
+    const service = services.get('connectors') as { watchServers?: unknown; saveServer?: unknown } | null | undefined
+    connectors = typeof service?.watchServers === 'function' && typeof service.saveServer === 'function'
+  }
+  catch {
+    connectors = false
+  }
+  return { manager, connectors }
+}
+
+/** Copy only stable, display-safe connection facts from a native McpManagedServerView status. */
+function summarizeNativeStatus(raw: unknown): NativeMcpStatusSummary {
+  const record = isRecord(raw) ? raw : {}
+  const state = typeof record.state === 'string' && record.state !== '' ? record.state : 'unknown'
+  const summary: NativeMcpStatusSummary = { state }
+  if (typeof record.toolCount === 'number' && Number.isFinite(record.toolCount)) summary.toolCount = record.toolCount
+  if (typeof record.attempt === 'number' && Number.isFinite(record.attempt)) summary.attempt = record.attempt
+  if (typeof record.maxAttempts === 'number' && Number.isFinite(record.maxAttempts)) summary.maxAttempts = record.maxAttempts
+  if (typeof record.connectedAt === 'number' && Number.isFinite(record.connectedAt)) summary.connectedAt = record.connectedAt
+  if (typeof record.lastError === 'string' && record.lastError !== '') summary.lastError = record.lastError.slice(0, 500)
+  if (typeof record.reason === 'string' && record.reason !== '') summary.reason = record.reason
+  if (state === 'failed' && summary.reason === 'cleanup') summary.lastError = summary.lastError ?? 'native MCP cleanup is incomplete'
+  return summary
+}
+
+/** Current native runtime statuses by server name, or an empty map when the service is absent. */
+export function readNativeMcpStatuses(services: { get(name: string): unknown }): Map<string, NativeMcpStatusSummary> {
+  const out = new Map<string, NativeMcpStatusSummary>()
+  try {
+    const manager = services.get('mcpManager') as { list?: unknown } | null | undefined
+    if (manager === null || typeof manager !== 'object' || typeof manager.list !== 'function') return out
+    const rows = (manager.list as (this: unknown) => unknown).call(manager)
+    if (!Array.isArray(rows)) return out
+    for (const raw of rows) {
+      if (!isRecord(raw) || typeof raw.name !== 'string' || raw.name === '') continue
+      out.set(raw.name, summarizeNativeStatus(raw.status))
+    }
+  }
+  catch {
+    // A status read must never take the MCP view or snapshot down.
+  }
+  return out
+}
+
+/** Join native runtime status onto native rows only; legacy rows keep their exact historical shape. */
+export function attachNativeMcpStatuses(rows: McpServerRow[], services: { get(name: string): unknown }): McpServerRow[] {
+  if (!rows.some(row => row.native)) return rows
+  const statuses = readNativeMcpStatuses(services)
+  return rows.map(row => row.native ? { ...row, nativeStatus: statuses.get(row.name) ?? null } : row)
+}
+
+/** Names of configured servers whose tools DSH itself keeps on-demand. */
+export async function hostOnDemandServers(env: HostEnv): Promise<Set<string>> {
+  const patch = patchPathFor(env)
+  if (patch === null) return new Set()
+  try {
+    const rows = parseMcpRows(await readPatchText(patch))
+    return new Set(rows
+      .filter(row => row.config.toolLoading === 'on-demand')
+      .map(row => typeof row.config.serverName === 'string' && row.config.serverName !== '' ? row.config.serverName : row.id))
+  }
+  catch {
+    return new Set()
+  }
+}
+
 /** What the loader knows about the profile's MCP entries, or an empty list when nothing answers. */
 async function loaderRows(env: HostEnv): Promise<LoaderRow[]> {
   let manager: unknown
@@ -787,7 +929,7 @@ async function loaderRows(env: HostEnv): Promise<LoaderRow[]> {
   for (const row of rows) {
     if (!isRecord(row)) continue
     const moduleName = typeof row.moduleName === 'string' ? row.moduleName : typeof row.entryId === 'string' ? row.entryId : ''
-    if (moduleName !== MCP_MODULE) continue
+    if (!isMcpServerModule(moduleName)) continue
     const id = typeof row.entryId === 'string' ? row.entryId : ''
     if (id === '') continue
     out.push({
@@ -1092,12 +1234,14 @@ export function createMcpDomain(): DomainRegistration {
       'mcp.list': guarded(async (_payload, env) => {
         const patch = patchPathFor(env)
         const loader = await loaderRows(env)
+        const native = nativeMcpAvailability(env.services)
         if (patch === null) {
           return {
             ok: true,
             patchPath: null,
-            rows: mergeMcpRows([], loader),
+            rows: attachNativeMcpStatuses(mergeMcpRows([], loader), env.services),
             error: 'no profile patch found; the panel can list but not edit MCP rows',
+            native,
           }
         }
         let text = ''
@@ -1105,12 +1249,15 @@ export function createMcpDomain(): DomainRegistration {
           text = await readPatchText(patch)
         }
         catch (error) {
-          return { ok: true, patchPath: patch, rows: mergeMcpRows([], loader), error: failureOf(error).message }
+          return { ok: true, patchPath: patch, rows: attachNativeMcpStatuses(mergeMcpRows([], loader), env.services), error: failureOf(error).message, native }
         }
-        const rows = mergeMcpRows(parseMcpRows(text), loader)
-        return { ok: true, patchPath: patch, rows, count: rows.length, error: null }
+        const rows = attachNativeMcpStatuses(mergeMcpRows(parseMcpRows(text), loader), env.services)
+        return { ok: true, patchPath: patch, rows, count: rows.length, error: null, native }
       }),
       'mcp.create': guarded(async (payload, env) => {
+        if (nativeMcpAvailability(env.services).connectors) {
+          fail('native-connectors', 'native Connectors is the MCP server editor on this profile; add servers in Plugins → Connectors')
+        }
         const patch = patchPathFor(env)
         if (patch === null) fail('no-patch', 'this profile has no cordis.patch.yml to edit')
         const asked = payload.config
@@ -1148,6 +1295,7 @@ export function createMcpDomain(): DomainRegistration {
           const occurrence = occurrenceOf(payload.occurrence)
           const row = findMcpRow(parseMcpRows(text), id, occurrence)
           if (row === undefined) fail('unknown-mcp', 'no MCP server "' + id + '" in the profile patch')
+          assertLegacyWritable(row)
           if (row.managedBy !== null) fail('read-only', 'mcp row "' + id + '" is inside ' + row.managedBy + "'s managed block")
           if (row.configStart < 0) fail('read-only', 'mcp row "' + id + '" has no config block to edit')
           // The existing config is what makes an empty credential mean "keep it" instead of "erase it".
@@ -1174,6 +1322,7 @@ export function createMcpDomain(): DomainRegistration {
           const occurrence = occurrenceOf(payload.occurrence)
           const row = findMcpRow(parseMcpRows(text), id, occurrence)
           if (row === undefined) fail('unknown-mcp', 'no MCP server "' + id + '" in the profile patch')
+          assertLegacyWritable(row)
           if (row.managedBy !== null) fail('read-only', 'mcp row "' + id + '" is inside ' + row.managedBy + "'s managed block")
           const next = removeMcpRow(text, id, occurrence)
           const backup = await backupPatch(patch, text)
@@ -1206,6 +1355,7 @@ export function createMcpDomain(): DomainRegistration {
         if (parsed.length !== 1) fail('raw-invalid', 'expected exactly one MCP row, found ' + String(parsed.length))
         const nextRow = parsed[0]
         if (nextRow === undefined) fail('raw-invalid', 'expected exactly one MCP row')
+        if (isNativeMcpModule(nextRow.name)) fail('native-managed', 'native Connectors rows cannot be written through raw MCP update; edit them in Plugins → Connectors')
         if (nextRow.name !== MCP_MODULE) fail('raw-invalid', 'that row is not an MCP server')
         if (nextRow.startLine !== 0) fail('raw-invalid', 'the text must start with its "- id:" line')
         const wantedName = field(payload, 'name')
@@ -1226,6 +1376,7 @@ export function createMcpDomain(): DomainRegistration {
             if (matches.length === 1) existing = matches[0] ?? null
           }
           if (existing === null) fail('unknown-mcp', 'no MCP server matches that id')
+          assertLegacyWritable(existing)
           if (existing.managedBy !== null) fail('read-only', 'mcp row "' + existing.id + '" is inside ' + existing.managedBy + "'s managed block")
           if (nextRow.id !== existing.id) fail('raw-id', 'the row id must stay "' + existing.id + '"')
           if (nextRow.indent !== existing.indent) fail('raw-indent', 'the row must stay indented by ' + String(existing.indent) + ' spaces')
@@ -1249,6 +1400,7 @@ export function createMcpDomain(): DomainRegistration {
         const text = await readPatchText(patch)
         const row = findMcpRow(parseMcpRows(text), id, occurrenceOf(payload.occurrence))
         if (row === undefined) fail('unknown-mcp', 'no MCP server "' + id + '" in the profile patch')
+        assertLegacyWritable(row)
         if (row.managedBy !== null) fail('read-only', 'mcp row "' + id + '" is inside ' + row.managedBy + "'s managed block")
         const raw = typeof row.config.url === 'string' ? row.config.url.trim() : ''
         let endpoint: URL
@@ -1335,6 +1487,7 @@ export function createMcpDomain(): DomainRegistration {
           const text = await readPatchText(patch)
           const row = findMcpRow(parseMcpRows(text), pending.id, pending.occurrence)
           if (row === undefined) fail('unknown-mcp', 'no MCP server "' + pending.id + '" in the profile patch')
+          assertLegacyWritable(row)
           if (row.managedBy !== null) fail('read-only', 'mcp row "' + pending.id + '" is inside ' + row.managedBy + "'s managed block")
           const currentName = typeof row.config.serverName === 'string' ? row.config.serverName : row.id
           if (currentName !== pending.expectedName || rowText(text, row) !== pending.rowText) {

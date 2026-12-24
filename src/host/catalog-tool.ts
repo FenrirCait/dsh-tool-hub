@@ -30,6 +30,7 @@ interface SnapshotTool {
   enabled?: unknown
   lazy?: unknown
   lazyHidden?: unknown
+  hostManaged?: unknown
 }
 
 function listOf(value: unknown): string[] {
@@ -73,6 +74,8 @@ async function handle(
     }
     const byServer = new Map<string, Array<{ name: string; enabled: boolean; lazy: boolean; lazyHidden: boolean }>>()
     for (const row of rows) {
+      // DSH's native on-demand loader already has its own prompt catalog and loader tool.
+      if (row.hostManaged === true) continue
       const name = typeof row.name === 'string' ? row.name : ''
       // The live snapshot lists every model tool. Only MCP names (explicit server column or the
       // mcp__<server>__ prefix) belong in this catalog; grouping bash/terminal into "unknown"

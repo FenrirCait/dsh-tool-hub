@@ -40,6 +40,8 @@ export interface ShellProps {
   surface?: ShellSurface
   /** Host shell navigation: leave the panel and show the conversation again. */
   onBack?: () => void
+  /** Host shell navigation: open the official Plugins page (used to hand native MCP rows to Connectors). */
+  onOpenPlugins?: () => void
 }
 
 type Phase = 'loading' | 'ready' | 'error'
@@ -115,6 +117,7 @@ class ViewBoundary extends React.Component<{ notice: string; retry: string; chil
 export function Shell(props: ShellProps): React.ReactElement {
   const surface: ShellSurface = props.surface ?? 'main'
   const onBack = props.onBack
+  const onOpenPlugins = props.onOpenPlugins
   const [lang, setLang] = React.useState<Lang>(() => readStoredLang() ?? detectLang())
   const [view, setView] = React.useState<ViewId>('plugins')
   const [phase, setPhase] = React.useState<Phase>('loading')
@@ -244,7 +247,7 @@ export function Shell(props: ShellProps): React.ReactElement {
       : {
           plugins: <PluginsView snapshot={snapshot} lang={effectiveLang} t={t} busy={busy} run={run} runDetailed={runDetailed} reload={reload} />,
           skills: <SkillsView snapshot={snapshot} lang={effectiveLang} t={t} busy={busy} run={run} runDetailed={runDetailed} reload={reload} />,
-          mcp: <McpView snapshot={snapshot} lang={effectiveLang} t={t} busy={busy} run={run} runDetailed={runDetailed} reload={reload} />,
+          mcp: <McpView snapshot={snapshot} lang={effectiveLang} t={t} busy={busy} run={run} runDetailed={runDetailed} reload={reload} onOpenPlugins={onOpenPlugins} />,
           tools: <ToolsView snapshot={snapshot} lang={effectiveLang} t={t} busy={busy} run={run} runDetailed={runDetailed} reload={reload} />,
           groups: <GroupsView snapshot={snapshot} lang={effectiveLang} t={t} busy={busy} run={run} runDetailed={runDetailed} reload={reload} />,
           presets: <PresetsView snapshot={snapshot} lang={effectiveLang} t={t} busy={busy} run={run} runDetailed={runDetailed} reload={reload} />,

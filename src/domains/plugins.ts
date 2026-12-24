@@ -15,7 +15,7 @@
  */
 import type { DomainRegistration, HostEnv, OpHandler } from '../shared/contract.js'
 import type { OpDefinition } from '../shared/types.js'
-import { pairMcpRows, parseMcpRows, patchPathFor, readPatchText } from './mcp.js'
+import { isMcpServerModule, isNativeMcpModule, pairMcpRows, parseMcpRows, patchPathFor, readPatchText, type NativeMcpStatusSummary } from './mcp.js'
 import { setSkillEnabled } from './skills.js'
 
 /** This plugin's own module name: the one entry a panel must not switch off (it is the panel). */
@@ -46,6 +46,10 @@ export interface PluginRow {
   mcpEditable?: boolean
   mcpManagedBy?: string | null
   mcpReadOnlyReason?: string | null
+  /** Native mcp-manager/server row managed by Connectors rather than this panel. */
+  mcpNative?: boolean
+  mcpToolLoading?: 'eager' | 'on-demand'
+  mcpNativeStatus?: NativeMcpStatusSummary | null
   config?: Record<string, unknown> | null
   secretKeys?: { env: string[]; headers: string[] }
   transport?: string | null
@@ -117,7 +121,7 @@ function isOfficial(moduleName: string): boolean {
  * lives in the groups domain, which owns state; this module only reports what a row declares.
  */
 function roleOf(moduleName: string): PluginRow['role'] {
-  if (moduleName === '@deepseek-ai/dsh-mcp-client') return 'mcp'
+  if (isMcpServerModule(moduleName)) return 'mcp'
   return isOfficial(moduleName) ? 'official' : 'rest'
 }
 
@@ -192,7 +196,8 @@ export async function listPluginRows(env: HostEnv, fresh = false): Promise<Plugi
       patchId: typeof raw.patchId === 'string' ? raw.patchId : null,
       readOnlyReason,
       manageable: readOnlyReason === null,
-      mcp: moduleName === '@deepseek-ai/dsh-mcp-client',
+      mcp: isMcpServerModule(moduleName),
+      ...(isNativeMcpModule(moduleName) ? { mcpNative: true } : {}),
       self: moduleName === SELF_MODULE,
       official: isOfficial(moduleName),
       builtinUi: isOfficial(moduleName) && surface === 'ui',

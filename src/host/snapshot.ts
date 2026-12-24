@@ -10,7 +10,17 @@ import { normalizeGroups } from '../domains/groups.js'
 import { normalizePresets } from '../domains/presets.js'
 import { listBundles, listPluginRows, withInstalledBundles } from '../domains/plugins.js'
 import { listSkills, skillRoots } from '../domains/skills.js'
-import { MCP_MODULE, mcpRowsByEntryId, mergeMcpRows, parseMcpRows, patchPathFor, type McpServerRow } from '../domains/mcp.js'
+import {
+  attachNativeMcpStatuses,
+  MCP_MODULE,
+  mcpRowsByEntryId,
+  mergeMcpRows,
+  nativeMcpAvailability,
+  parseMcpRows,
+  patchPathFor,
+  readNativeMcpStatuses,
+  type McpServerRow,
+} from '../domains/mcp.js'
 import { scanPatchBlocks } from '../core/patch-blocks.js'
 import { readMode } from '../domains/scenes.js'
 import { readLazy, serverOf, toolDenyReasons, type PresetDenySource, type ToolDenyReason } from '../domains/tool-surface.js'
@@ -196,7 +206,8 @@ function toolRows(
   env: HostEnv,
   groups: readonly GroupRecord[],
   presets: readonly PresetDenySource[],
-): Array<{ name: string; enabled: boolean; server: string | null; lazy: boolean; lazyHidden: boolean; effective: boolean; fixed: boolean; denyReasons: ToolDenyReason[] }> {
+  hostOnDemand: ReadonlySet<string> = new Set(),
+): Array<{ name: string; enabled: boolean; server: string | null; lazy: boolean; lazyHidden: boolean; effective: boolean; fixed: boolean; hostManaged: boolean; denyReasons: ToolDenyReason[] }> {
   // Current DSH lists a native root through getAll(); older hosts expose view()/definitions().
   // The helper prefers the current API and keeps the saved deny names visible either way.
   const inventory = readToolInventory(env.services.get('tools'))
@@ -212,6 +223,8 @@ function toolRows(
     const server = serverOf(name)
     const lazyServer = server !== null && lazyServers.has(server)
     const lazyHidden = lazyServer && !loaded.has(name)
+    // DSH's native on-demand loader is the only callable door into the host's raw tools.
+    const hostManaged = server !== null && hostOnDemand.has(server) && name === 'mcp__' + server + '__load_tools'
     return {
       name,
       enabled: !deny.has(name),
@@ -219,7 +232,8 @@ function toolRows(
       lazy: lazyServer,
       lazyHidden,
       effective: !deny.has(name) && !lazyHidden,
-      fixed: !restrictable.has(name) && !mcpNames.has(name),
+      fixed: hostManaged || (inventory.mode === 'modern' ? !restrictable.has(name) : !restrictable.has(name) && !mcpNames.has(name)),
+      hostManaged,
       denyReasons: reasons.get(name) ?? [],
     }
   })
@@ -231,7 +245,7 @@ export function patchOnlyMcpPlugins(rows: McpServerRow[]) {
     kind: 'plugin' as const,
     id: 'mcp:' + row.patchId + ':' + String(row.occurrence),
     name: row.name,
-    moduleName: MCP_MODULE,
+    moduleName: row.moduleName,
     description: '',
     descriptionSource: '' as const,
     enabled: false,
@@ -245,6 +259,9 @@ export function patchOnlyMcpPlugins(rows: McpServerRow[]) {
     mcpEditable: row.editable,
     mcpManagedBy: row.managedBy,
     mcpReadOnlyReason: row.readOnlyReason,
+    mcpNative: row.native,
+    mcpToolLoading: row.toolLoading,
+    ...(row.native ? { mcpNativeStatus: row.nativeStatus ?? null } : {}),
     config: row.config,
     secretKeys: row.secretKeys,
     transport: row.transport,
@@ -300,12 +317,24 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<Record<string, 
     enabled: row.enabled,
     manageable: row.manageable,
   }))
-  const mcpRows = patchText === null ? [] : mergeMcpRows(parseMcpRows(patchText), loaderRows)
+  const mcpRows = patchText === null
+    ? []
+    : attachNativeMcpStatuses(mergeMcpRows(parseMcpRows(patchText), loaderRows), env.services)
+  const nativeStatuses = readNativeMcpStatuses(env.services)
   const mcpById = mcpRowsByEntryId(mcpRows)
   const enriched = basePlugins.map(row => {
     if (row.mcp !== true) return row
     const merged = mcpById.get(row.id)
-    if (merged === undefined) return row
+    if (merged === undefined) {
+      if (row.mcpNative !== true) return row
+      return {
+        ...row,
+        mcpNative: true,
+        mcpEditable: false,
+        mcpReadOnlyReason: 'not a profile patch row',
+        mcpNativeStatus: nativeStatuses.get(row.name) ?? null,
+      }
+    }
     return {
       ...row,
       name: merged.name,
@@ -313,6 +342,9 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<Record<string, 
       mcpOccurrence: merged.occurrence,
       mcpEditable: merged.editable,
       mcpManagedBy: merged.managedBy,
+      mcpNative: merged.native,
+      mcpToolLoading: merged.toolLoading,
+      ...(merged.native ? { mcpNativeStatus: merged.nativeStatus ?? null } : {}),
       manageable: row.manageable && merged.managedBy === null,
       readOnlyReason: merged.managedBy === null ? row.readOnlyReason : (row.readOnlyReason ?? 'managed-block:' + merged.managedBy),
       mcpReadOnlyReason: merged.readOnlyReason,
@@ -330,10 +362,12 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<Record<string, 
 
   const installedBundles = withInstalledBundles([...enriched, ...patchOnlyMcpPlugins(mcpRows)], bundles.rows)
   const plugins = installedBundles.plugins
-  const tools = toolRows(env, groups, presets)
+  const hostOnDemand = new Set(mcpRows.filter(row => row.toolLoading === 'on-demand').map(row => row.name))
+  const tools = toolRows(env, groups, presets, hostOnDemand)
   const configuredMcp = new Set(mcpRows.map(row => row.name))
   const externalMcp = [...new Set(tools.map(row => row.server).filter((name): name is string => name !== null && !configuredMcp.has(name)))].sort()
   const lazyServers = readLazy(env.state).servers
+  const nativeMcp = nativeMcpAvailability(env.services)
 
   return {
     plugins,
@@ -352,6 +386,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<Record<string, 
     tools,
     externalMcp,
     lazyServers,
+    nativeMcp,
     sessions: env.state.sessions,
     sessionList: await sessionOptions(env),
     scene: {

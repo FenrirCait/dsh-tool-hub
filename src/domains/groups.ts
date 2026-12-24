@@ -19,7 +19,7 @@
 import type { DomainRegistration, HostEnv, OpHandler } from '../shared/contract.js'
 import type { StateV2 } from '../core/state.js'
 import { asRecord, asStringList, errorText, fail, failureOf, resolveSurfacePort, type ToggleOutcome } from './tool-surface.js'
-import { maskable, toolNames, RESERVED_TOOLS } from '../core/tool-names.js'
+import { isReservedToolName, maskable, toolNames } from '../core/tool-names.js'
 import { readFile } from 'node:fs/promises'
 import { writeFileAtomic } from '../core/atomic.js'
 import { listBundles, listPluginRows, toggleOne, invalidatePluginCache } from './plugins.js'
@@ -191,7 +191,7 @@ export function normalizeMember(value: unknown): Member | null {
     : raw.kind === 'plugin' ? 'plugin' : raw.kind === 'tool' ? 'tool' : null
   if (kind === null) return null
   const id = kind === 'tool' ? toolNames([raw.id])[0] ?? '' : typeof raw.id === 'string' ? raw.id.trim() : ''
-  if (id === '' || (kind === 'tool' && RESERVED_TOOLS.has(id))) return null
+  if (id === '' || (kind === 'tool' && isReservedToolName(id))) return null
   return { kind, id }
 }
 
@@ -614,7 +614,7 @@ function cleanToolNames(value: unknown): string[] {
 export function groupToolNames(group: GroupRecord): string[] {
   const names: string[] = [...(group.tools ?? [])]
   for (const member of group.members) if (member.kind === 'tool') names.push(member.id)
-  return maskable(names.filter(name => !RESERVED_TOOLS.has(name)))
+  return maskable(names.filter(name => !isReservedToolName(name)))
 }
 
 /**
@@ -657,7 +657,7 @@ export function onDemandDeny(
     if (group.onDemand !== true) continue
     if (opened.has(group.name.trim().toLowerCase())) continue
     for (const name of groupToolNames(group)) {
-      if (seen.has(name) || !allowed.has(name) || RESERVED_TOOLS.has(name)) continue
+      if (seen.has(name) || !allowed.has(name) || isReservedToolName(name)) continue
       seen.add(name)
       out.push(name)
     }

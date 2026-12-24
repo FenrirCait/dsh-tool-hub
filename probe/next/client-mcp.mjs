@@ -282,7 +282,7 @@ check('oauth-surface', () => {
 })
 
 check('imports', () => {
-  const allowed = new Set(['../api.js', '../components.js', '../types.js', '../identity.js', './mcp-oauth.js', './mcp-helpers.js', './group-membership.js'])
+  const allowed = new Set(['../api.js', '../components.js', '../types.js', '../identity.js', './mcp-oauth.js', './mcp-helpers.js', './group-membership.js', './mcp-native.js'])
   for (const line of source.split('\n')) {
     if (!line.startsWith('import ')) continue
     const at = line.indexOf("'")
@@ -311,6 +311,24 @@ check('scope', () => {
   assert(has("t('mcp.orphan')"), 'a row the loader started without a patch entry must say so')
   assert(has('patchIdOf'), 'the patch row id must come from one helper')
   return 'mcp rows only, orphans labelled'
+})
+
+check('native-connectors-ui', () => {
+  const sibling = readFileSync(join(ROOT, 'src/client/views/mcp-native.tsx'), 'utf8')
+  const api = readFileSync(join(ROOT, 'src/client/api.ts'), 'utf8')
+  const entry = readFileSync(join(ROOT, 'src/client/entry.tsx'), 'utf8')
+  const shell = readFileSync(join(ROOT, 'src/client/shell.tsx'), 'utf8')
+  assert(has("const nativeConnectors = snapshot.nativeMcp?.connectors === true"), 'native Connectors availability must come from the normalized snapshot')
+  assert(has('<McpNativeNotice') && has('<NativeStatusBadge'), 'native notice and status badge must be mounted on the MCP view')
+  assert(has('{nativeConnectors ? null : ('), 'the legacy create button must be withheld while native Connectors is active')
+  assert(has('{hostOnDemand ? ('), 'host on-demand servers must get their own branch instead of the lazy switch')
+  assert(has("tool.hostManaged === true"), 'the native loader needs its protected badge')
+  assert(sibling.includes('Connected') && sibling.includes('toolCount'), 'native status labels must be bilingual and show host tool count')
+  assert(sibling.includes('Native Connectors is enabled') && sibling.includes('read-only'), 'native rows must explain where edits belong')
+  assert(api.includes('mcpNative') && api.includes('mcpNativeStatus') && api.includes('nativeMcp:'), 'client normalization must retain native fields')
+  assert(entry.includes("selectPanel('plugins')") && entry.includes('onOpenPlugins: openPlugins'), 'entry must expose official Plugins navigation')
+  assert(shell.includes('onOpenPlugins={onOpenPlugins}'), 'shell must hand navigation to the MCP view')
+  return 'notice, status, protected loader, hidden legacy create, Plugins link'
 })
 
 check('size-cap', () => {

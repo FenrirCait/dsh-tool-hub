@@ -44,6 +44,7 @@ const snapshot = {
     { name: 'mcp__alpha__three', server: 'alpha', enabled: true, lazy: true, lazyHidden: true },
     { name: 'mcp__beta__one', server: null, enabled: true, lazy: false },
     { name: 'bash', server: null, enabled: true, lazy: false },
+    { name: 'mcp__hubod__load_tools', server: 'hubod', enabled: true, lazy: false, hostManaged: true },
   ],
 }
 const dispatcher = dispatcherWith(snapshot)
@@ -60,6 +61,7 @@ check('definition-render', JSON.stringify(tool.output.render({}, { a: 1 })) === 
 const listed = await tool.execute({ action: 'list' })
 check('list-groups-servers', listed.servers.length === 2, String(listed.servers.length))
 check('list-excludes-builtins', listed.servers.every(row => row.server !== 'unknown' && row.tools.every(tool => tool.name.startsWith('mcp__'))), JSON.stringify(listed.servers))
+check('list-excludes-host-loader', listed.servers.every(row => row.server !== 'hubod'), JSON.stringify(listed.servers.map(row => row.server)))
 const alpha = listed.servers.find(row => row.server === 'alpha')
 check('list-server-total', alpha.total === 3, String(alpha.total))
 check('list-loaded-count', alpha.loaded === 1, String(alpha.loaded))

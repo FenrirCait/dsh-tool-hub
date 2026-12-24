@@ -26,13 +26,14 @@
  */
 import type { DomainRegistration, HostEnv, OpHandler } from '../shared/contract.js'
 import type { StateV2 } from '../core/state.js'
-import { maskable, reservedAmong, RESERVED_TOOLS, toolName, toolNames } from '../core/tool-names.js'
+import { isReservedToolName, maskable, reservedAmong, RESERVED_TOOLS, toolName, toolNames } from '../core/tool-names.js'
 import { readToolInventory } from '../core/tool-inventory.js'
 import { normalizeGroups, onDemandDeny, onDemandToolNames, type GroupRecord } from './groups.js'
+import { hostOnDemandServers } from './mcp.js'
 
 // Re-exported so every layer shares one predicate and one reserved set (core/tool-names.ts owns
 // the implementation; this module is where the domains and probes have always imported it).
-export { maskable, RESERVED_TOOLS, toolName, toolNames } from '../core/tool-names.js'
+export { isHostMcpLoader, isReservedToolName, maskable, RESERVED_TOOLS, toolName, toolNames } from '../core/tool-names.js'
 
 /** Public MCP tool names look like mcp__<serverName>__<toolName>. */
 export const MCP_TOOL_PREFIX = 'mcp__'
@@ -931,7 +932,7 @@ function requireDeny(payload: unknown): string[] {
   const body = asRecord(payload)
   if (!Array.isArray(body.deny)) throw fail('bad-payload', 'deny must be an array of tool names')
   const names = toolNames(body.deny)
-  const reserved = names.filter(name => RESERVED_TOOLS.has(name))
+  const reserved = names.filter(name => isReservedToolName(name))
   if (reserved.length > 0) {
     throw fail('reserved-tool', 'these names are reserved and cannot be masked: ' + reserved.slice(0, 3).join(', '), { names: reserved })
   }
@@ -965,7 +966,7 @@ const toolToggle: OpHandler = async (payload, env) => {
   const body = asRecord(payload)
   const name = toolNames([body.name])[0] ?? ''
   if (name === '') throw fail('bad-payload', 'name is required')
-  if (RESERVED_TOOLS.has(name)) throw fail('reserved-tool', 'this name is reserved and cannot be masked: ' + name)
+  if (isReservedToolName(name)) throw fail('reserved-tool', 'this name is reserved and cannot be masked: ' + name)
   const port = resolveSurfacePort(env.services)
   const known = port?.known() ?? null
   if (known !== null && !known.includes(name) && serverOf(name) === null) throw fail('unknown-tool', 'not a tool of this host: ' + name)
@@ -1039,6 +1040,9 @@ const toolCosts: OpHandler = async (payload, env) => {
 const lazySet: OpHandler = async (payload, env) => {
   const body = asRecord(payload)
   if (typeof body.server !== 'string' || body.server.trim() === '') throw fail('bad-payload', 'server is required')
+  if (body.on === true && (await hostOnDemandServers(env)).has(body.server.trim())) {
+    throw fail('host-on-demand', 'server "' + body.server.trim() + '" uses DSH native toolLoading: on-demand; manage it in the host/Connectors, not tool-hub lazy start')
+  }
   const known = resolveSurfacePort(env.services)?.known() ?? []
   changeLazy(env.state, { server: body.server, on: body.on === true }, known)
   const backup = await env.save('lazy-set')
@@ -1089,6 +1093,19 @@ const lazyToggle: OpHandler = async (payload, env) => {
   if (typeof body.sessionId === 'string' && body.sessionId.trim() !== '') patch.sessionId = body.sessionId.trim()
   if (Array.isArray(body.names)) patch.names = asStringList(body.names)
   if (patch.server === undefined && patch.names === undefined) throw fail('bad-payload', 'pass server or names')
+  if (patch.load === true) {
+    const hostOnDemand = await hostOnDemandServers(env)
+    const touched = new Set<string>()
+    if (patch.server !== undefined) touched.add(patch.server)
+    for (const name of patch.names ?? []) {
+      const server = serverOf(name)
+      if (server !== null) touched.add(server)
+    }
+    const managed = [...touched].filter(server => hostOnDemand.has(server))
+    if (managed.length > 0) {
+      throw fail('host-on-demand', 'server(s) ' + managed.join(', ') + ' use DSH native toolLoading: on-demand; load them through the host loader, not tool-hub lazy load')
+    }
+  }
   const known = resolveSurfacePort(env.services)?.known() ?? []
   changeLazy(env.state, patch, known)
   const backup = await env.save(patch.load === true ? 'lazy-load' : 'lazy-unload')

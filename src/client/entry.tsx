@@ -80,6 +80,9 @@ export function apply(ctx: SlotContext): void {
   }
   const backToSession = (): void => { selectPanel(null) }
   const openPanel = (): void => { selectPanel(NS) }
+  // Official navigation service opens the Plugins page on its installed tab; the native Connectors
+  // tab has no public direct selection API, so the MCP view explains the last click.
+  const openPlugins = (): void => { selectPanel('plugins') }
   // Register the dictionaries first: the tab and sidebar labels are translated by the shell.
   try {
     ctx.locale?.register?.(NS, catalogs)
@@ -98,7 +101,7 @@ export function apply(ctx: SlotContext): void {
     // The sidebar slot is one list row; only the tab and main area host the full panel.
     const component = (): unknown => spec.surface === 'panel'
       ? React.createElement(PanelEntry)
-      : React.createElement(Shell, { surface: spec.surface, onBack: backToSession })
+      : React.createElement(Shell, { surface: spec.surface, onBack: backToSession, onOpenPlugins: openPlugins })
     ctx.slots.inject(spec.slot, () =>
       ctx.slots.register(
         { name: spec.slot, id: NS, order: spec.order, ...(spec.key === undefined ? {} : { key: spec.key }), label: () => t('app.title'), locale: NS },

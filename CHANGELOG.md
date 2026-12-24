@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.7.0
+
+- Recognize both MCP row generations: legacy `@deepseek-ai/dsh-mcp-client` and native `@deepseek-ai/dsh-mcp-manager/server` (the rows written by DSH 0.3 Connectors). Native rows join their loader entry and `mcpManager.list()` runtime status instead of being dropped or misclassified; bare `dsh-mcp-manager` remains a separate service row.
+- Treat native rows as read-only for configuration in this panel. `mcp.save`, `mcp.rawSave`, `mcp.delete` and the legacy OAuth writes refuse them with `native-managed`; whole-row enable/disable still goes through official `pluginManager.setPluginEnabled`. When the native `connectors` host service is active, `mcp.create` refuses new legacy rows with `native-connectors`, the view withholds its legacy create buttons, and an **Open Plugins** button plus guidance points to Plugins → Connectors. Existing legacy rows remain editable and creation still works on hosts without native Connectors.
+- Read native MCP status from `mcpManager.list()` without letting a failed status read break the panel. The MCP view labels native rows and shows connected tool counts, connecting/reconnecting attempts, waiting for credentials/authorization, disabled, failed and cleanup diagnostics; native rows keep grouping, presets, whole-row switches and tool-level masks.
+- Recognize `toolLoading: "on-demand"` on MCP rows. The snapshot marks native on-demand loaders as `hostManaged` and `fixed`; the global reserved-name predicate protects every `mcp__<server>__load_tools` from tool masks, tool switches, groups and session switches. `hub_tools` omits the host-managed loader, while `lazy.set on`/`lazy.load` for an on-demand server refuse with `host-on-demand`; tool-hub's own lazy start remains available only for eager MCP servers.
+- Show native on-demand with a distinct host-managed explanation instead of the tool-hub lazy switch, and expose the protected loader badge. Native status labels are bilingual; the MCP view stays under its 450-line size cap by moving native presentation into `mcp-native.tsx`.
+- Add `probe/next/native-connectors.mjs` (8 checks: parsing, merge/read-only, status, list, write guards, legacy fallback creation, dynamic loader protection, snapshot) and client MCP UI assertions. Update `package.json` / lock to 2.7.0; DSH requirement remains `^0.3.0-rc.5`.
+
 ## 2.6.0
 
 - Target DSH `0.3.0-rc.5` with `engines.dsh: "^0.3.0-rc.5"`, and compile the client against React 19 types (`@types/react ~19.3.4`). The hand-written esbuild client bundle still loads in the rc.5 Web UI; moving it to the official clientBundle preset is not part of this release.

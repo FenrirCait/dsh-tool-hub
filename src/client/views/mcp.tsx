@@ -1,9 +1,9 @@
 /**
- * MCP servers: every loader row that carries the MCP client module, and the config it was given.
+ * MCP servers: both the legacy client rows and native mcp-manager/server rows.
  *
- * All five ops here read or write the profile patch, so a row the loader started without a patch
- * id is listed read-only: a row with no config block is nothing this panel may write, and "it is
- * in the file" is exactly what someone checks when a tool went missing.
+ * Native rows are read-only here: Connectors owns their config, credentials, OAuth and deletion,
+ * while this view shows host status and still offers tool-level controls, groups and presets.
+ * Legacy rows keep the byte-faithful editor as a fallback; a row without a patch id is read-only.
  */
 import * as React from 'react'
 import { OPS, runOp } from '../api.js'
@@ -11,6 +11,7 @@ import { mcpRowKey } from '../identity.js'
 import { Badge, Button, Callout, Card, Dialog, Empty, Field, RowBoundary, SearchBox, Select, Switch, monoStyle } from '../components.js'
 import { McpOauthDialog } from './mcp-oauth.js'
 import { GroupMembershipDialog, type GroupMemberRef } from './group-membership.js'
+import { McpNativeNotice, NativeStatusBadge } from './mcp-native.js'
 import type { PluginRow, ViewProps } from '../types.js'
 
 /**
@@ -49,6 +50,7 @@ export function McpView(props: ViewProps): React.ReactElement {
   const [pending, setPending] = React.useState<PluginRow | null>(null)
   const [raw, setRaw] = React.useState<RawState | null>(null)
   const [oauthRow, setOauthRow] = React.useState<PluginRow | null>(null)
+  const nativeConnectors = snapshot.nativeMcp?.connectors === true
 
   const servers = snapshot.plugins.filter(row => row.mcp === true)
   const term = query.trim().toLowerCase()
@@ -149,6 +151,7 @@ export function McpView(props: ViewProps): React.ReactElement {
       {(snapshot.externalMcp ?? []).length === 0 ? null : <Callout tone="info">{t('mcp.external', { names: (snapshot.externalMcp ?? []).join(', ') })}</Callout>}
       {snapshot.mcpError === null ? null : <Callout>{t('mcp.patchError', { message: snapshot.mcpError })}</Callout>}
       {patchReady ? null : <Callout tone="info">{t('mcp.patchMissing')}</Callout>}
+      {nativeConnectors ? <McpNativeNotice lang={lang} onOpenPlugins={props.onOpenPlugins} /> : null}
       <div className="th-toolbar">
         <SearchBox
           value={query}
@@ -161,20 +164,22 @@ export function McpView(props: ViewProps): React.ReactElement {
           clearLabel={t('action.clear')}
         />
         <Badge tone="brand">{t('mcp.count', { n: rows.length })}</Badge>
-        <Button variant="primary" disabled={!patchReady} onClick={() => { setDraft(emptyDraft()) }}>
-          {t('action.create')}
-        </Button>
+        {nativeConnectors ? null : (
+          <Button variant="primary" disabled={!patchReady} onClick={() => { setDraft(emptyDraft()) }}>
+            {t('action.create')}
+          </Button>
+        )}
       </div>
 
       {servers.length === 0 ? (
         <Empty
           title={t('mcp.empty')}
-          hint={snapshot.paths.patch ?? t('mcp.patchMissing')}
-          action={
+          hint={nativeConnectors ? copy(lang, '使用官方「插件 → 连接器」添加 MCP 服务器；这里会显示它们的状态与工具。', 'Add MCP servers in official Plugins → Connectors; their status and tools appear here.') : snapshot.paths.patch ?? t('mcp.patchMissing')}
+          action={nativeConnectors ? undefined : (
             <Button variant="primary" disabled={!patchReady} onClick={() => { setDraft(emptyDraft()) }}>
               {t('action.create')}
             </Button>
-          }
+          )}
         />
       ) : rows.length === 0 ? (
         <Empty title={t('mcp.emptyFiltered', { query })} />
@@ -185,6 +190,12 @@ export function McpView(props: ViewProps): React.ReactElement {
               const id = patchIdOf(row)
               const occurrence = occurrenceOf(row)
               const editable = patchReady && id !== '' && row.mcpEditable !== false
+              const native = row.mcpNative === true
+              const hostOnDemand = row.mcpToolLoading === 'on-demand'
+              const nativeStatus = row.mcpNativeStatus ?? null
+              const readonlyTitle = native
+                ? copy(lang, '由原生连接器管理，请到「插件 → 连接器」编辑', 'Managed by native Connectors; edit in Plugins → Connectors')
+                : row.mcpReadOnlyReason ?? undefined
               const secrets = (row.secretKeys?.env.length ?? 0) + (row.secretKeys?.headers.length ?? 0)
               const command = row.command ?? ''
               const detail = command !== '' ? command : row.url ?? ''
@@ -200,12 +211,16 @@ export function McpView(props: ViewProps): React.ReactElement {
                     <span className="th-row-name">{row.name}</span>
                     <span className="th-row-meta">
                       <Badge tone={row.enabled ? 'on' : 'off'}>{row.enabled ? t('state.on') : t('state.off')}</Badge>
+                      {native ? <Badge tone="brand">{copy(lang, '原生连接器', 'Native Connectors')}</Badge> : null}
+                      {hostOnDemand ? <Badge tone="warn">{copy(lang, '宿主按需', 'Host on-demand')}</Badge> : null}
+                      <NativeStatusBadge lang={lang} status={nativeStatus} />
                       {row.transport === null || row.transport === undefined || row.transport === '' ? null : (
                         <Badge>{row.transport}</Badge>
                       )}
                       {secrets > 0 ? <Badge tone="warn">{t('mcp.secrets', { n: secrets })}</Badge> : null}
                       {id === '' ? <Badge tone="warn">{t('mcp.orphan')}</Badge> : null}
                       {row.mcpManagedBy === undefined || row.mcpManagedBy === null ? null : <Badge tone="warn">{copy(lang, '受管块：' + row.mcpManagedBy, 'managed: ' + row.mcpManagedBy)}</Badge>}
+                      {native && nativeStatus?.lastError ? <span>{copy(lang, '宿主状态：' + nativeStatus.lastError, 'Host status: ' + nativeStatus.lastError)}</span> : null}
                       {detail === '' ? null : <span className="th-mono">{detail}</span>}
                       {id === '' ? null : <span className="th-mono">{id}</span>}
                     </span>
@@ -224,10 +239,10 @@ export function McpView(props: ViewProps): React.ReactElement {
                     <Button variant="ghost" onClick={() => { setOpenTools(current => ({ ...current, [serverKey]: !toolsOpen })) }}>
                       {copy(lang, `工具 (${serverTools.length})`, `Tools (${serverTools.length})`)}
                     </Button>
-                    <Button variant="ghost" disabled={!editable} title={row.mcpReadOnlyReason ?? undefined} onClick={() => { setDraft(draftOf(row)) }}>
+                    <Button variant="ghost" disabled={!editable} title={readonlyTitle} onClick={() => { setDraft(draftOf(row)) }}>
                       {t('action.edit')}
                     </Button>
-                    <Button variant="ghost" disabled={!editable} title={row.mcpReadOnlyReason ?? undefined} busy={rawBusy} onClick={() => { openRaw(row) }}>
+                    <Button variant="ghost" disabled={!editable} title={readonlyTitle} busy={rawBusy} onClick={() => { openRaw(row) }}>
                       {copy(lang, '原文', 'Raw')}
                     </Button>
                     {editable && (row.transport === 'streamable-http' || (row.url ?? '') !== '') ? (
@@ -235,27 +250,34 @@ export function McpView(props: ViewProps): React.ReactElement {
                         {t('mcp.oauth')}
                       </Button>
                     ) : null}
-                    <Button variant="danger" disabled={!editable} title={row.mcpReadOnlyReason ?? undefined} onClick={() => { setPending(row) }}>
+                    <Button variant="danger" disabled={!editable} title={readonlyTitle} onClick={() => { setPending(row) }}>
                       {t('action.delete')}
                     </Button>
                   </div>
                 </div>
                 {toolsOpen ? (
                   <div className="th-mcp-tools">
-                    <div className="th-row-meta">
-                      <span>{copy(lang, '懒启动', 'Lazy start')}</span>
-                      <Switch
-                        checked={lazy}
-                        busy={busy === `${MCP_OPS.lazySet}:${row.name}`}
-                        label={copy(lang, '懒启动：' + row.name, 'Lazy start: ' + row.name)}
-                        onChange={next => { void run(MCP_OPS.lazySet, { server: row.name, on: next, id: row.name }) }}
-                      />
-                      {lazy ? (
-                        <Button variant="ghost" busy={busy === `${MCP_OPS.lazyLoad}:${row.name}`} onClick={() => { void run(MCP_OPS.lazyLoad, { names: serverTools.map(tool => tool.name), load: true, id: row.name }) }}>
-                          {copy(lang, '加载全部', 'Load all')}
-                        </Button>
-                      ) : null}
-                    </div>
+                    {hostOnDemand ? (
+                      <div className="th-row-meta">
+                        <Badge tone="warn">{copy(lang, '宿主按需加载', 'Host-managed on-demand')}</Badge>
+                        <span>{copy(lang, '原始工具由 DSH 的 loader 按需加入；tool-hub 不对此服务器启用自有懒启动，loader 也不会进入遮罩。', 'DSH adds raw tools through its native loader. tool-hub lazy start is off for this server and the loader is protected from masking.')}</span>
+                      </div>
+                    ) : (
+                      <div className="th-row-meta">
+                        <span>{copy(lang, '懒启动', 'Lazy start')}</span>
+                        <Switch
+                          checked={lazy}
+                          busy={busy === `${MCP_OPS.lazySet}:${row.name}`}
+                          label={copy(lang, '懒启动：' + row.name, 'Lazy start: ' + row.name)}
+                          onChange={next => { void run(MCP_OPS.lazySet, { server: row.name, on: next, id: row.name }) }}
+                        />
+                        {lazy ? (
+                          <Button variant="ghost" busy={busy === `${MCP_OPS.lazyLoad}:${row.name}`} onClick={() => { void run(MCP_OPS.lazyLoad, { names: serverTools.map(tool => tool.name), load: true, id: row.name }) }}>
+                            {copy(lang, '加载全部', 'Load all')}
+                          </Button>
+                        ) : null}
+                      </div>
+                    )}
                     {serverTools.length === 0 ? (
                       <div className="th-row-meta">{copy(lang, '宿主还没有上报这个 server 的工具。', 'The host has not reported any tool for this server yet.')}</div>
                     ) : serverTools.map(tool => (
@@ -265,7 +287,9 @@ export function McpView(props: ViewProps): React.ReactElement {
                           <span className="th-row-meta">
                             <Badge tone={tool.enabled ? 'on' : 'off'}>{tool.enabled ? t('state.on') : t('state.off')}</Badge>
                             {tool.lazyHidden === true ? <Badge tone="off">{copy(lang, '懒加载隐藏', 'Lazy hidden')}</Badge> : null}
-                            {tool.fixed === true ? <Badge tone="warn">{copy(lang, '固定', 'Fixed')}</Badge> : null}
+                            {tool.hostManaged === true
+                              ? <Badge tone="warn">{copy(lang, '宿主 loader · 受保护', 'Host loader · protected')}</Badge>
+                              : tool.fixed === true ? <Badge tone="warn">{copy(lang, '固定', 'Fixed')}</Badge> : null}
                           </span>
                         </div>
                         <Switch
