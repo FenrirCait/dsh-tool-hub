@@ -196,8 +196,7 @@ const services = {
     listBundles: async () => [],
   },
   tools: {
-    view: () => ({ knownNames: ['hub_tools', 'bash'] }),
-    definitions: () => [{ name: 'hub_tools' }],
+    getAll: () => [{ name: 'hub_tools' }, { name: 'bash' }, { name: 'run_code' }],
     register: () => ({}),
     restrict: () => {},
   },
@@ -703,7 +702,7 @@ try {
     const byId = Object.fromEntries(report.checks.map(row => [row.id, row]))
     assert(byId['patch-parse'].detail.indexOf('2 MCP row(s)') !== -1, 'patch rows: ' + byId['patch-parse'].detail)
     assert(byId['mount-heartbeat'].detail.indexOf('pid ' + process.pid) !== -1, 'heartbeat: ' + byId['mount-heartbeat'].detail)
-    assertEqual(byId['host-contract'].detail, '15/15 host member(s)', 'host-contract detail')
+    assertEqual(byId['host-contract'].detail, '11/11 host member(s)', 'host-contract detail')
     assert(byId['hub-tools'].ok, 'hub_tools found')
     assert(byId['snapshot-profile'].detail.indexOf('plugins 3ms') !== -1, 'profile log: ' + byId['snapshot-profile'].detail)
     assertEqual(diagnostics.patchPathFor(ctx), patchPath, 'patchPathFor')
@@ -773,23 +772,24 @@ try {
   })
 
   await test('capability table is the contract the settings page reads', async () => {
-    assertEqual(diagnostics.CAPABILITIES.length, 19, 'table rows')
+    assertEqual(diagnostics.CAPABILITIES.length, 15, 'table rows')
     const hostRows = diagnostics.CAPABILITIES.filter(row => (row.surface || 'host') === 'host')
     const clientRows = diagnostics.CAPABILITIES.filter(row => row.surface === 'client')
-    assertEqual(hostRows.length, 15, 'host rows')
+    assertEqual(hostRows.length, 11, 'host rows')
     assertEqual(clientRows.length, 4, 'client rows')
     for (const row of diagnostics.CAPABILITIES) {
       assert(typeof row.id === 'string' && row.id.length > 0, 'row id')
       assert(typeof row.fallback === 'string' && row.fallback.length > 0, 'fallback text for ' + row.id)
       assert(typeof row.usedFor === 'string' && row.usedFor.length > 0, 'usedFor text for ' + row.id)
     }
-    assert(diagnostics.CAPABILITIES.some(row => row.id === 'connection.requestRejection'), 'gate row')
+    assert(diagnostics.CAPABILITIES.some(row => row.id === 'tools.getAll'), 'current registry row')
+    assert(!diagnostics.CAPABILITIES.some(row => row.id === 'connection.requestRejection'), 'removed legacy gate row is not advertised')
     const report = diagnostics.hostCapabilities(ctx)
-    assertEqual(report.total, 15, 'host report total')
+    assertEqual(report.total, 11, 'host report total')
     assertEqual(report.ok, true, 'host report ok')
     assertEqual(report.degraded, false, 'nothing optional missing')
     sameList(diagnostics.validateDoctorTable(), [], 'doctor table consistency')
-    return '19 rows / 15 host / 4 client'
+    return '15 rows / 11 host / 4 client'
   })
 
   await test('installApi hands cleanup to ctx.effect', async () => {

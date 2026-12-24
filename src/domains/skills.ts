@@ -303,7 +303,8 @@ export function skillRoots(env: HostEnv): SkillRoot[] {
  * `TOOL_HUB_WORKSPACES` comes first so a profile can point the panel at a throwaway tree; a bare
  * `-` means "no workspace roots" (the sandbox profile uses it to stay isolated). Each service item may
  * be a bare path or an object carrying one under `path` / `dir` / `root`; anything else is skipped, never
- * thrown.
+ * thrown. Methods are invoked on their service object: workspaceRegistry.list() reads its own
+ * state through `this`, so detaching the function would make every current host look empty.
  */
 function workspacePaths(env: HostEnv): string[] {
   const found: string[] = []
@@ -329,16 +330,18 @@ function workspacePaths(env: HostEnv): string[] {
     for (const entry of fromEnv.split(';')) add(entry)
     return found
   }
-  const sources: Array<() => unknown> = [
-    () => (env.services.get('workspaces') as { list?: unknown } | undefined)?.list,
-    () => (env.services.get('workspaceRegistry') as { list?: unknown } | undefined)?.list,
-    () => (env.services.get('sessions') as { listWorkspaces?: unknown } | undefined)?.listWorkspaces,
+  const sources: Array<{ service: string; member: string }> = [
+    { service: 'workspaceRegistry', member: 'list' },
+    // Legacy host shapes, tried only when the current registry did not answer with a path.
+    { service: 'workspaces', member: 'list' },
+    { service: 'sessions', member: 'listWorkspaces' },
   ]
-  for (const read of sources) {
+  for (const source of sources) {
     let list: unknown
     try {
-      const member = read()
-      list = typeof member === 'function' ? (member as () => unknown)() : undefined
+      const service = env.services.get(source.service) as Record<string, unknown> | null | undefined
+      const member = service?.[source.member]
+      list = typeof member === 'function' ? (member as (this: unknown) => unknown).call(service) : undefined
     }
     catch {
       list = undefined

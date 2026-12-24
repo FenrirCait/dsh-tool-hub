@@ -87,7 +87,10 @@ await check('command: input hint and handler shape', async () => {
 await check('tool_switch: schema, missing agent, render message', async () => {
   const tool = switchTool.createSwitchTool(async () => ({ ok: true, message: 'switched', counts: { enabled: 2, total: 3 } }))
   equal(tool.name, 'tool_switch')
-  equal(tool.parameters.action.enum, ['list', 'off', 'on', 'reset'])
+  equal(tool.parameters.type, 'object')
+  equal(tool.parameters.properties.action.enum, ['list', 'off', 'on', 'reset'])
+  equal(tool.parameters.properties.action.type, 'string')
+  equal(tool.parameters.required, ['action'])
   const missing = await tool.execute({ action: 'list' })
   equal(missing.ok, false)
   const ok = await tool.execute({ action: 'off', target: 'pwsh' }, { agent: { session: { id: 's1' } } })

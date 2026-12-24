@@ -31,12 +31,13 @@
 
 ## 安装
 
-需要能安装 GitHub 插件 bundle 的 DSH 宿主。
+需要能安装 GitHub 插件 bundle 的 DSH 宿主。2.6.0 面向 DSH `^0.3.0-rc.5`（写在 `engines.dsh`，
+已在 `0.3.0-rc.5` 实测）；宿主读取层保留旧工具注册表形状的回退，但发布清单不接纳 DSH 0.2.x。
 
 推荐固定 release：
 
 ```bash
-dsh plugin --profile <profile> add github:FenrirCait/dsh-tool-hub#v2.5.1
+dsh plugin --profile <profile> add github:FenrirCait/dsh-tool-hub#v2.6.0
 ```
 
 从本地目录安装：

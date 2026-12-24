@@ -38,6 +38,7 @@ sessions/scenes/mode），新增 settings 与 modules。v1 → v2 是纯函数 m
   缺哪个就降级并在诊断里点名，不抛。
 - capabilities.ts 的每一项写清缺席后果；doctor 与设置页读同一份表。
 - engines.dsh 与客户端 peer 版本同源，上界显式。
+- 工具清单由 `src/core/tool-inventory.ts` 统一读取：当前 DSH 优先 `tools.getAll()`；已移除的 `tools.view()` / `tools.definitions()` 只作旧宿主回退。模型工具的参数使用当前 JSON Schema 形状，并保留 `output` 声明。
 
 ## 构建与切换
 

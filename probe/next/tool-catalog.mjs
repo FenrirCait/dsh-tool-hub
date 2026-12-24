@@ -43,6 +43,7 @@ const snapshot = {
     { name: 'mcp__alpha__two', server: 'alpha', enabled: false, lazy: true, lazyHidden: true },
     { name: 'mcp__alpha__three', server: 'alpha', enabled: true, lazy: true, lazyHidden: true },
     { name: 'mcp__beta__one', server: null, enabled: true, lazy: false },
+    { name: 'bash', server: null, enabled: true, lazy: false },
   ],
 }
 const dispatcher = dispatcherWith(snapshot)
@@ -50,11 +51,15 @@ const tool = createCatalogTool(dispatcher)
 
 check('definition-name', tool.name === 'hub_tools', tool.name)
 check('definition-description', /lazily loaded MCP tools/.test(tool.description))
-check('definition-actions', JSON.stringify(tool.parameters.action.enum) === JSON.stringify(['list', 'enable', 'disable']))
+check('definition-actions', tool.parameters.type === 'object'
+  && JSON.stringify(tool.parameters.properties.action.enum) === JSON.stringify(['list', 'enable', 'disable'])
+  && tool.parameters.properties.action.type === 'string'
+  && JSON.stringify(tool.parameters.required) === JSON.stringify(['action']))
 check('definition-render', JSON.stringify(tool.output.render({}, { a: 1 })) === JSON.stringify([{ type: 'text', text: '{"a":1}' }]))
 
 const listed = await tool.execute({ action: 'list' })
 check('list-groups-servers', listed.servers.length === 2, String(listed.servers.length))
+check('list-excludes-builtins', listed.servers.every(row => row.server !== 'unknown' && row.tools.every(tool => tool.name.startsWith('mcp__'))), JSON.stringify(listed.servers))
 const alpha = listed.servers.find(row => row.server === 'alpha')
 check('list-server-total', alpha.total === 3, String(alpha.total))
 check('list-loaded-count', alpha.loaded === 1, String(alpha.loaded))
@@ -104,7 +109,9 @@ const groupTool = createGroupTool({
     return { group: payload.group, tools: ['mcp__alpha__one'], opened: true }
   },
 })
-check('tool_list-definition', groupTool.name === 'tool_list' && groupTool.parameters.group.required === true
+check('tool_list-definition', groupTool.name === 'tool_list' && groupTool.parameters.type === 'object'
+  && groupTool.parameters.properties.group.type === 'string'
+  && JSON.stringify(groupTool.parameters.required) === JSON.stringify(['group'])
   && /on-demand/.test(groupTool.description), groupTool.name)
 const opened = await groupTool.execute({ group: 'Ops' }, { agent: { session: { id: 's1' } } })
 check('tool_list-open', groupCalls.length === 1 && groupCalls[0].op === 'session.open'

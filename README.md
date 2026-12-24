@@ -40,12 +40,14 @@ switches, groups, and presets.
 
 ## Install
 
-Requires a DSH host that can install a GitHub plugin bundle.
+Requires a DSH host that can install a GitHub plugin bundle. Release 2.6.0 targets DSH
+`^0.3.0-rc.5` (declared as `engines.dsh`; verified against `0.3.0-rc.5`). The host readers keep a
+legacy fallback for older tool-registry shapes, but the release manifest does not admit DSH 0.2.x.
 
 Pinned release, recommended:
 
 ```bash
-dsh plugin --profile <profile> add github:FenrirCait/dsh-tool-hub#v2.5.1
+dsh plugin --profile <profile> add github:FenrirCait/dsh-tool-hub#v2.6.0
 ```
 
 From a local checkout:

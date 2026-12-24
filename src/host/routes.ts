@@ -6,8 +6,9 @@
  * one pair of handlers, so a client can migrate without the host running two code paths.
  *
  * A request passes three gates in this order, which is the order 1.x used:
- *   1. the host's own browser gate (`connection.requestRejection`) — resolved per request, because
- *      the service may be registered after this plugin starts; a gate that throws refuses (403);
+ *   1. the host's WebServer admission — current DSH registers these routes with `auth: 'required'`,
+ *      so the server authenticates the request before calling us. Legacy hosts instead expose
+ *      `connection.requestRejection`, still consulted when present; a gate that throws refuses (403);
  *   2. the method (GET for snapshot, POST for op; anything else is 405 with an `allow` header);
  *   3. same-origin, the check that cannot see the host's session cookie.
  * A refusal body is `{ ok: false, error: { code, message } }` — the 1.x shape byte for byte, so the
@@ -110,6 +111,8 @@ export interface RouteRegistration {
   kind: 'exact'
   path: string
   handler: (request: IncomingMessage, response: ServerResponse) => void
+  /** Current WebServer admission rule. Defaults to required there; spelling it out keeps `/tool-hub` protected. */
+  auth?: 'required' | 'anonymous' | 'deny'
 }
 
 export interface RouteServer {
@@ -157,10 +160,10 @@ export function sameOrigin(request: IncomingMessage): boolean {
 }
 
 /**
- * The host's own browser gate (`connection.requestRejection`, the check the host's `/api` runs).
- * Resolved per request, never at mount time: the service may be registered after this plugin
- * starts. Returns 401 / 403 to refuse with, or undefined to let the request through. A gate that
- * throws refuses too — fail closed, not open.
+ * Legacy hosts expose the browser gate as `connection.requestRejection`. Current DSH removed it
+ * (0.2.2-rc.2) and WebServer admits authenticated routes before dispatch; `auth: 'required'` on
+ * register is the current gate. On those hosts this function is a no-op returning undefined.
+ * A legacy gate that throws still refuses (403), fail closed.
  */
 export function hostRejection(ctx: HubContext, request: IncomingMessage): number | undefined {
   const connection = readService<{ requestRejection?: unknown }>(ctx, 'connection')
@@ -337,10 +340,10 @@ export function mountApi(options: ApiOptions): () => void {
   const snapshotHandler = safe((request, response) => handleSnapshot(options, request, response))
   const opHandler = safe((request, response) => handleOp(options, request, response))
   const routes: RouteRegistration[] = [
-    { kind: 'exact', path: SNAPSHOT_PATH, handler: snapshotHandler },
-    { kind: 'exact', path: OP_PATH, handler: opHandler },
-    { kind: 'exact', path: V1_SNAPSHOT_PATH, handler: snapshotHandler },
-    { kind: 'exact', path: V1_OP_PATH, handler: opHandler },
+    { kind: 'exact', path: SNAPSHOT_PATH, handler: snapshotHandler, auth: 'required' },
+    { kind: 'exact', path: OP_PATH, handler: opHandler, auth: 'required' },
+    { kind: 'exact', path: V1_SNAPSHOT_PATH, handler: snapshotHandler, auth: 'required' },
+    { kind: 'exact', path: V1_OP_PATH, handler: opHandler, auth: 'required' },
   ]
   const disposers: Array<() => void> = []
   for (const route of routes) {

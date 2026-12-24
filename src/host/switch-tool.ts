@@ -20,8 +20,12 @@ export function createSwitchTool(execute: (op: unknown, payload: unknown) => Pro
     name: 'tool_switch',
     description: 'List or switch the tools this session lets you call. action=off hides a tool/group/prefix, action=on shows it again, reset clears the session switches. Say "all" to target every switchable tool.',
     parameters: {
-      action: { type: 'string', required: true, enum: ['list', 'off', 'on', 'reset'], description: 'what to do' },
-      target: { type: 'string', description: 'tool name, group name, prefix or all' },
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'off', 'on', 'reset'], description: 'what to do' },
+        target: { type: 'string', description: 'tool name, group name, prefix or all' },
+      },
+      required: ['action'],
     },
     output: {
       schema: { type: 'object', properties: {} },

@@ -27,6 +27,7 @@
 import type { DomainRegistration, HostEnv, OpHandler } from '../shared/contract.js'
 import type { StateV2 } from '../core/state.js'
 import { maskable, reservedAmong, RESERVED_TOOLS, toolName, toolNames } from '../core/tool-names.js'
+import { readToolInventory } from '../core/tool-inventory.js'
 import { normalizeGroups, onDemandDeny, onDemandToolNames, type GroupRecord } from './groups.js'
 
 // Re-exported so every layer shares one predicate and one reserved set (core/tool-names.ts owns
@@ -845,7 +846,7 @@ export async function applySurface(options: SurfaceApplyOptions): Promise<Surfac
 
 // -- schema cost -------------------------------------------------------------
 
-/** The tools service that answers definitions(); the mask port and this reader stay separate. */
+/** The tools service that answers getAll() (legacy: definitions()); the mask port stays separate. */
 export const TOOLS_SERVICE = 'tools'
 
 /**
@@ -893,39 +894,30 @@ export function toolCostReport(definitions: readonly unknown[]): ToolCostReport 
   return { tools, total, mode: TOOL_COST_MODE }
 }
 
-type DefinitionsCall = (this: unknown, ...args: unknown[]) => unknown
-
 /**
  * The host's tool definitions, or a capability-missing failure.
  *
- * definitions() is optional on the tools service and its arity is not part of the contract: the
- * panel first asks for the two-argument form (agent scope, filter) and retries with one argument
- * when the host refuses that call. A host without the service, or whose call fails both ways,
- * degrades to capability-missing - the tools page still works, it just shows no costs.
+ * Current DSH returns the native root's definitions from `tools.getAll()`; older hosts exposed
+ * `definitions()` with different arities. Both are read through the shared inventory helper. A
+ * host without a working reader degrades to capability-missing - the tools page still works, it
+ * just shows no costs.
  */
 export async function readToolDefinitions(services: { get(name: string): unknown }): Promise<unknown[]> {
   const raw = services.get(TOOLS_SERVICE)
   if (raw === null || typeof raw !== 'object') {
     throw fail('capability-missing', 'no ' + TOOLS_SERVICE + ' service: cannot estimate tool schema cost')
   }
-  const definitions = (raw as { definitions?: unknown }).definitions
-  if (typeof definitions !== 'function') {
-    throw fail('capability-missing', TOOLS_SERVICE + '.definitions() is not available: cannot estimate tool schema cost')
+  const inventory = readToolInventory(raw)
+  if (!inventory.hasDefinitions) {
+    const legacy = typeof (raw as { definitions?: unknown }).definitions === 'function'
+    throw fail(
+      'capability-missing',
+      legacy
+        ? TOOLS_SERVICE + '.definitions() failed: cannot estimate tool schema cost'
+        : TOOLS_SERVICE + '.getAll() is not available: cannot estimate tool schema cost',
+    )
   }
-  const call = definitions as DefinitionsCall
-  let list: unknown
-  try {
-    list = await call.call(raw, undefined, undefined)
-  }
-  catch {
-    try {
-      list = await call.call(raw, undefined)
-    }
-    catch (error) {
-      throw fail('capability-missing', TOOLS_SERVICE + '.definitions() failed: ' + errorText(error))
-    }
-  }
-  return Array.isArray(list) ? list : []
+  return inventory.definitions
 }
 
 // -- ops ---------------------------------------------------------------------
@@ -1246,7 +1238,7 @@ export function toolSurfaceDomain(): DomainRegistration {
         { id: 'tool.import', write: true, audit: false, note: 'Merges another panel tool deny list into state.json, filtered to tools this host can restrict.' },
         { id: 'tool.plan', write: false, audit: false, note: 'Reports the merged deny list and its per-source attribution; touches nothing.' },
         { id: 'tool.describe', write: false, audit: false, note: 'Renders the surface report plus the lazy catalog prompt; touches nothing.' },
-        { id: 'tool.costs', write: false, audit: false, note: 'Estimates each tool schema as JSON ÷4 tokens and sums the catalog; reads tools.definitions() and writes nothing.' },
+        { id: 'tool.costs', write: false, audit: false, note: 'Estimates each tool schema as JSON ÷4 tokens and sums the catalog; reads tools.getAll() (legacy: definitions()) and writes nothing.' },
         { id: 'session.open', write: true, audit: true, note: 'Opens one on-demand group for a session: writes the cache and refreshes the per-agent masks.' },
         { id: 'session.close', write: true, audit: true, note: 'Closes one on-demand group for a session; the panel uses this, the model never needs it.' },
         { id: 'tool.catalog', write: false, audit: false, note: 'Reports groups with their on-demand flag and open state, the lazy catalog and the reserved names.' },

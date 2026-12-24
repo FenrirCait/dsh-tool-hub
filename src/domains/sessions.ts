@@ -15,6 +15,7 @@
  */
 import type { DomainRegistration, HostEnv, OpHandler } from '../shared/contract.js'
 import type { StateV2 } from '../core/state.js'
+import { readToolInventory } from '../core/tool-inventory.js'
 import {
   applySurface,
   asRecord,
@@ -161,17 +162,10 @@ interface ToolView {
 }
 
 function toolViewOf(env: HostEnv): ToolView {
-  try {
-    const tools = env.services.get('tools') as { view?: (scope?: unknown) => unknown } | undefined
-    const view = tools?.view?.(undefined)
-    const record = asRecord(view)
-    const known = asStringList(record.knownNames)
-    const restrictable = new Set(asStringList(record.restrictableNames))
-    return { known, restrictable }
-  }
-  catch {
-    return { known: [], restrictable: new Set() }
-  }
+  // Current DSH: getAll() + restrict({deny}) accept every non-reserved inherited name, including
+  // tools that have not arrived yet. Legacy hosts keep reporting exact restrictableNames.
+  const inventory = readToolInventory(env.services.get('tools'))
+  return { known: inventory.known, restrictable: new Set(inventory.restrictable) }
 }
 
 function groupTargets(state: StateV2): Array<{ name: string; tools: string[] }> {

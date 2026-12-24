@@ -54,7 +54,11 @@ export function createGroupTool(adapter: GroupToolAdapter): GroupToolDefinition 
     name: 'tool_list',
     description: 'Open one on-demand tool group so its tools become callable. Call it with a group name from the on-demand catalog; the tools show up on the next turn.',
     parameters: {
-      group: { type: 'string', required: true, description: 'group name from the on-demand catalog' },
+      type: 'object',
+      properties: {
+        group: { type: 'string', description: 'group name from the on-demand catalog' },
+      },
+      required: ['group'],
     },
     output: {
       schema: { type: 'object', properties: {} },

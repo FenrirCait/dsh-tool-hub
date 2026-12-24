@@ -21,6 +21,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { reportCapabilities, type CapabilityReport } from '../core/capabilities.js'
 import { stateDir as defaultStateDir } from '../core/io.js'
 import { scanPatchBlocks } from '../core/patch-blocks.js'
+import { knownToolNamesFrom } from '../core/tool-inventory.js'
 import type { CapabilitySpec, HubContext } from '../shared/types.js'
 import { isRecord } from './dispatch.js'
 
@@ -80,20 +81,12 @@ export const CAPABILITIES: readonly CapabilitySpec[] = [
     usedFor: 'hide masked MCP tools per agent',
   },
   {
-    id: 'tools.view',
+    id: 'tools.getAll',
     service: 'tools',
-    member: 'view',
+    member: 'getAll',
     required: false,
-    fallback: 'skip the mask and record a problem instead of deriving names from definitions()',
-    usedFor: 'read the live known/restrictable tool names',
-  },
-  {
-    id: 'tools.definitions',
-    service: 'tools',
-    member: 'definitions',
-    required: false,
-    fallback: 'live tool-name discovery degrades to the saved deny list only',
-    usedFor: 'display names in the snapshot; never as input to the mask',
+    fallback: 'use the legacy view()/definitions() shape; without either reader the tools view shows only saved deny names and the mask records that it has no inventory',
+    usedFor: 'list the native root entries for tools, schema costs, session switches and the active-agent mask',
   },
   {
     id: 'tools.register',
@@ -120,15 +113,6 @@ export const CAPABILITIES: readonly CapabilitySpec[] = [
     fallback: 'the section falls back to default ordering',
     usedFor: 'place the section after the MCP servers block',
   },
-  // connection — the host browser gate the routes resolve per request.
-  {
-    id: 'connection.requestRejection',
-    service: 'connection',
-    member: 'requestRejection',
-    required: false,
-    fallback: "fail open to the plugin's own sameOrigin() check (weaker, no session cookie)",
-    usedFor: 'host browser authentication on the API routes',
-  },
   // agents — where the mask has to be re-mounted on startup.
   {
     id: 'agents.list',
@@ -138,30 +122,14 @@ export const CAPABILITIES: readonly CapabilitySpec[] = [
     fallback: 'already-running agents keep no mask until the next agent/created event',
     usedFor: 'mount the tool mask on agents that predate this plugin',
   },
-  // workspace discovery — the first source that answers wins, in this order.
-  {
-    id: 'workspaces.list',
-    service: 'workspaces',
-    member: 'list',
-    required: false,
-    fallback: 'try workspaceRegistry.list(), then sessions.listWorkspaces()',
-    usedFor: 'discover workspace skill roots (first source)',
-  },
+  // workspace discovery — the host registry is current; legacy list sources remain a fallback.
   {
     id: 'workspaceRegistry.list',
     service: 'workspaceRegistry',
     member: 'list',
     required: false,
-    fallback: 'try sessions.listWorkspaces()',
-    usedFor: 'discover workspace skill roots (second source)',
-  },
-  {
-    id: 'sessions.listWorkspaces',
-    service: 'sessions',
-    member: 'listWorkspaces',
-    required: false,
-    fallback: 'no workspace skill roots; only the global roots are scanned',
-    usedFor: 'discover workspace skill roots (last source)',
+    fallback: 'try the legacy workspaces/sessions list members; if none answers, only global skill roots are scanned',
+    usedFor: 'discover workspace skill roots from the current host registry',
   },
   // client services — the shell surface the browser half renders into.
   {
@@ -527,19 +495,7 @@ function failedNames(rows: unknown[]): string[] {
 /** Names the tools service currently exposes, or null when it cannot answer. */
 function toolNames(tools: Record<string, unknown> | undefined): string[] | null {
   if (tools === undefined) return null
-  const view = safeCall(tools, 'view', undefined)
-  if (isRecord(view)) {
-    const names = view.knownNames ?? view.restrictableNames
-    if (Array.isArray(names)) return names.filter((name): name is string => typeof name === 'string')
-  }
-  const definitions = safeCall(tools, 'definitions')
-  if (Array.isArray(definitions)) {
-    const names = definitions
-      .map(entry => (typeof entry === 'string' ? entry : isRecord(entry) && typeof entry.name === 'string' ? entry.name : null))
-      .filter((name): name is string => name !== null)
-    if (names.length > 0) return names
-  }
-  return null
+  return knownToolNamesFrom(tools)
 }
 
 function safeCall(bag: Record<string, unknown>, member: string, ...args: unknown[]): unknown {
@@ -560,7 +516,7 @@ function readList(context: DoctorRun, service: string, member: string): unknown[
   return Array.isArray(value) ? value : null
 }
 
-/** Workspace paths the host knows about: env override first, then the three services in order. */
+/** Workspace paths the host knows about: env override first, then the current registry, then legacy readers. */
 function workspacePaths(context: DoctorRun): string[] {
   const found: string[] = []
   const add = (value: unknown): void => {
@@ -581,8 +537,8 @@ function workspacePaths(context: DoctorRun): string[] {
     return found
   }
   const sources: Array<() => unknown[] | null> = [
-    () => readList(context, 'workspaces', 'list'),
     () => readList(context, 'workspaceRegistry', 'list'),
+    () => readList(context, 'workspaces', 'list'),
     () => readList(context, 'sessions', 'listWorkspaces'),
   ]
   for (const read of sources) {
@@ -871,7 +827,7 @@ export const DOCTOR_CHECKS: readonly DoctorCheck[] = [
   },
   {
     id: 'hub-tools',
-    needs: ['tools.definitions'],
+    needs: [],
     async run(context) {
       const names = toolNames(serviceOf<Record<string, unknown>>(context, 'tools'))
       if (names === null) return { ok: false, detail: 'the tools service cannot report known names' }

@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.6.0
+
+- Target DSH `0.3.0-rc.5` with `engines.dsh: "^0.3.0-rc.5"`, and compile the client against React 19 types (`@types/react ~19.3.4`). The hand-written esbuild client bundle still loads in the rc.5 Web UI; moving it to the official clientBundle preset is not part of this release.
+- Read the current tools registry through `tools.getAll()` first and keep the removed `tools.view()` / `tools.definitions()` shapes only as a legacy fallback. Tool rows, schema-cost estimates, session switch counts, diagnostics and the per-agent mask no longer probe the removed view API; an unavailable root still degrades without taking the panel down.
+- Apply current per-agent restrictions directly with `restrict({ deny })`, which accepts inherited names before their tools register. Late MCP tools are therefore hidden on first arrival without re-installing, while reserved panel/PTC doors remain excluded and the signature still prevents re-entrant refresh loops.
+- Give `hub_tools`, `tool_list` and `tool_switch` standard JSON Schema parameters (`type: "object"`, `properties`, `required`) and keep their `output` declaration. `hub_tools` now lists only MCP tools instead of grouping built-in tools under a fake `unknown` server.
+- Register the panel routes with `auth: 'required'` for current WebServer admission; the removed `connection.requestRejection` is consulted only when a legacy host still provides it. The host-contract table now describes `tools.getAll()` and `workspaceRegistry.list()` instead of reporting the removed APIs as missing.
+- Invoke `workspaceRegistry.list()` and `sessions.list()` on their owning service objects. Workspace skill roots are discovered again, and session ids come from the live host list. Title lookups follow `DSH_HOME`, so a sandbox no longer shows the real profile's cached session titles.
+- Add `probe/next/dsh-rc5-compat.mjs`, covering the current host shape with receiver-bound fakes for inventory, snapshot rows, costs, session counts, per-agent masking, route admission, workspace discovery and session-title isolation. Keep the existing probes for the legacy fallback.
+
 ## 2.5.1
 
 - MCP tools registered in an agent scope are no longer shown as permanently fixed; the MCP panel's per-tool switch now writes the installation deny list, and the per-agent mask applies it. MCP names also survive the root-scope known filter instead of being dropped as unreachable.

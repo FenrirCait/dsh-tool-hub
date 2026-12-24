@@ -5,6 +5,7 @@ import type { HostEnv } from '../shared/contract.js'
 import type { Registry } from '../core/registry.js'
 import { stateFile } from '../core/io.js'
 import { applySettingsDefaults, normalizeSettings, settingsFields } from '../core/settings.js'
+import { readToolInventory } from '../core/tool-inventory.js'
 import { normalizeGroups } from '../domains/groups.js'
 import { normalizePresets } from '../domains/presets.js'
 import { listBundles, listPluginRows, withInstalledBundles } from '../domains/plugins.js'
@@ -64,10 +65,15 @@ interface SessionOptionRow {
 
 let sessionCache: { at: number; rows: SessionOptionRow[] } = { at: 0, rows: [] }
 
-/** Session titles from the projection cache: the one place a readable title is cheap to read. */
+/**
+ * Session titles from this profile's projection cache: the one place a readable title is cheap
+ * to read. The directory follows DSH_HOME (never the real user home when a profile overrides it);
+ * a sandbox must not list the host profile's sessions.
+ */
 async function cachedSessionOptions(): Promise<SessionOptionRow[]> {
   if (Date.now() - sessionCache.at < 10_000) return sessionCache.rows
-  const dir = join(homedir(), '.dsh', 'storages', 'session_projcache', 'sessions')
+  const configuredHome = process.env.DSH_HOME?.trim() ?? ''
+  const dir = join(configuredHome === '' ? join(homedir(), '.dsh') : configuredHome, 'storages', 'session_projcache', 'sessions')
   const rows: SessionOptionRow[] = []
   try {
     const names = (await readdir(dir)).filter(name => name.endsWith('.json'))
@@ -108,9 +114,29 @@ async function cachedSessionOptions(): Promise<SessionOptionRow[]> {
 async function sessionOptions(env: HostEnv): Promise<SessionOptionRow[]> {
   const out = new Map<string, SessionOptionRow>()
   const add = (id: unknown, title?: unknown, updatedAt?: unknown): void => {
-    if (typeof id !== 'string' || id.trim() === '' || out.has(id)) return
+    if (typeof id !== 'string' || id.trim() === '') return
+    const key = id.trim()
     const label = typeof title === 'string' && title.trim() !== '' ? title.trim() : id
-    out.set(id, { id, title: label, ...(typeof updatedAt === 'number' ? { updatedAt } : {}) })
+    const existing = out.get(key)
+    if (existing === undefined) {
+      out.set(key, { id: key, title: label, ...(typeof updatedAt === 'number' ? { updatedAt } : {}) })
+      return
+    }
+    // A live row may only carry an id before the title projection is read. Let the richer label win.
+    if (label !== id && (existing.title === existing.id || existing.title === existing.id.trim())) existing.title = label
+    if (typeof updatedAt === 'number' && (existing.updatedAt === undefined || updatedAt > existing.updatedAt)) existing.updatedAt = updatedAt
+  }
+  const addRow = (item: unknown): void => {
+    const row = asRecord(item)
+    const header = asRecord(row.header)
+    const origin = typeof row.origin === 'string' ? row.origin : typeof header.origin === 'string' ? header.origin : ''
+    const depth = typeof row.delegationDepth === 'number' ? row.delegationDepth : typeof header.delegationDepth === 'number' ? header.delegationDepth : 0
+    if (origin === 'subagent' || depth > 0) return
+    add(
+      row.id ?? row.sessionId ?? header.id,
+      row.title ?? row.name ?? header.title,
+      row.updatedAt ?? row.lastActiveAt ?? header.updatedAt,
+    )
   }
   try {
     const service = env.services.get('sessions') as { list?: unknown } | undefined
@@ -119,23 +145,20 @@ async function sessionOptions(env: HostEnv): Promise<SessionOptionRow[]> {
     if (list !== null && typeof list === 'object' && typeof (list as { getSnapshot?: unknown }).getSnapshot === 'function') {
       raw = (list as { getSnapshot: () => unknown }).getSnapshot()
     }
-    else if (typeof list === 'function') raw = await (list as () => unknown)()
+    else if (typeof list === 'function') {
+      // Tool services are context-bound: detaching the method drops its receiver on current DSH.
+      raw = await (list as (this: unknown) => unknown).call(service)
+    }
     const record = asRecord(raw)
     const ids = Array.isArray(record.ids) ? record.ids : []
     const byId = asRecord(record.byId)
     for (const id of ids) {
       const row = asRecord(byId[String(id)])
-      const origin = typeof row.origin === 'string' ? row.origin : ''
-      const depth = typeof row.delegationDepth === 'number' ? row.delegationDepth : 0
-      if (origin === 'subagent' || depth > 0) continue
-      add(row.id ?? row.sessionId ?? id, row.title ?? row.name, row.updatedAt ?? row.lastActiveAt)
+      addRow({ ...row, ...(row.id === undefined && row.sessionId === undefined ? { id } : {}) })
     }
     const rows = Array.isArray(raw) ? raw : record.sessions
     if (Array.isArray(rows)) {
-      for (const item of rows) {
-        const row = asRecord(item)
-        add(row.id ?? row.sessionId, row.title ?? row.name, row.updatedAt ?? row.lastActiveAt)
-      }
+      for (const item of rows) addRow(item)
     }
   }
   catch {
@@ -174,31 +197,12 @@ function toolRows(
   groups: readonly GroupRecord[],
   presets: readonly PresetDenySource[],
 ): Array<{ name: string; enabled: boolean; server: string | null; lazy: boolean; lazyHidden: boolean; effective: boolean; fixed: boolean; denyReasons: ToolDenyReason[] }> {
-  const tools = env.services.get('tools') as Record<string, unknown> | null | undefined
-  const view = typeof tools?.view === 'function' ? (tools.view as (arg: unknown) => unknown)(undefined) : null
-  const record = asRecord(view)
-  // The root view only carries root-scope registrations; MCP tools live in agent scope, so the
-  // definitions list is the only complete inventory the panel can render.
-  let definitions: unknown = null
-  if (typeof tools?.definitions === 'function') {
-    try {
-      definitions = (tools.definitions as (scope?: unknown, set?: unknown) => unknown)(undefined, undefined)
-    }
-    catch {
-      try {
-        definitions = (tools.definitions as (scope?: unknown) => unknown)(undefined)
-      }
-      catch {
-        definitions = null
-      }
-    }
-  }
-  const definedNames = Array.isArray(definitions)
-    ? definitions.map(item => (item !== null && typeof item === 'object' ? (item as Record<string, unknown>).name : undefined)).filter((name): name is string => typeof name === 'string')
-    : []
-  const names = [...new Set([...stringList(record.knownNames), ...stringList(record.restrictableNames), ...definedNames, ...env.state.toolDeny])]
-  const restrictable = new Set(stringList(record.restrictableNames))
-  const mcpNames = new Set([...definedNames, ...env.state.toolDeny].filter(name => name.startsWith('mcp__')))
+  // Current DSH lists a native root through getAll(); older hosts expose view()/definitions().
+  // The helper prefers the current API and keeps the saved deny names visible either way.
+  const inventory = readToolInventory(env.services.get('tools'))
+  const names = [...new Set([...inventory.allNames, ...env.state.toolDeny])]
+  const restrictable = new Set(inventory.restrictable)
+  const mcpNames = new Set(names.filter(name => name.startsWith('mcp__')))
   const deny = new Set(env.state.toolDeny)
   const lazy = readLazy(env.state)
   const lazyServers = new Set(lazy.servers)
